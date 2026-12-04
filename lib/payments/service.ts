@@ -1,6 +1,6 @@
 import { db, sqlClient } from '@/lib/db'
-import { payment, schoolRegistrationApplication, schoolRegistrationBatches, student, school, transactionLedger, transactions, paymentWebhookLogs, paymentInstallment } from '@/lib/db/schema'
-import { eq, and, inArray } from 'drizzle-orm'
+import { payment, schoolRegistrationApplication, schoolRegistrationBatches, student, school, transactionLedger, transactions, paymentWebhookLogs, paymentInstallment, walletAccount, walletTransaction } from '@/lib/db/schema'
+import { eq, and, inArray, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import {
   paystackAmountMatches,
@@ -287,6 +287,13 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
     where: eq(transactions.reference, reference)
   })
 
+  const walletFundingRec = await db.query.walletTransaction.findFirst({
+    where: and(
+      eq(walletTransaction.reference, reference),
+      eq(walletTransaction.type, 'WALLET_FUNDING'),
+    )
+  })
+
   let schoolRec = await db.query.school.findFirst({
     where: eq(school.paymentReference, reference)
   })
@@ -297,7 +304,7 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
     })) || undefined
   }
 
-  if (!paymentRec && !appRec && !schoolRec && !transactionRec) {
+  if (!paymentRec && !appRec && !schoolRec && !transactionRec && !walletFundingRec) {
     return { success: false, status: 'failed', error: 'No matching payment record was found.' }
   }
   if (paymentRec && (typeof paymentRec.status !== 'string' || !['pending', 'success'].includes(paymentRec.status.toLowerCase()))) {
@@ -311,6 +318,9 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
   }
   if (transactionRec && !['pending', 'success'].includes(transactionRec.status.toLowerCase())) {
     return { success: false, status: 'failed', error: 'This payment reference is no longer pending.' }
+  }
+  if (walletFundingRec && !['PENDING', 'SUCCESS'].includes(walletFundingRec.status)) {
+    return { success: false, status: 'failed', error: 'This wallet funding reference is no longer pending.' }
   }
 
   const schoolCode = schoolRec?.code || undefined
@@ -344,7 +354,9 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
       ? Number(paymentRec.amount)
       : transactionRec
         ? Number(transactionRec.amount)
-        : (schoolRec || appRec) ? 30161.25 : undefined)
+        : walletFundingRec
+          ? Number(walletFundingRec.amount)
+          : (schoolRec || appRec) ? 30161.25 : undefined)
     if (requiredAmount !== undefined && !paystackAmountMatches(data.amount, requiredAmount)) {
       return { success: false, status: 'failed', schoolCode, schoolName, error: 'Verified payment amount does not match the required total.' }
     }
@@ -374,6 +386,33 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
         }
       }
     }
+    if (walletFundingRec) {
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM public.wallet_account WHERE id = ${walletFundingRec.walletId} FOR UPDATE`)
+        const [pendingFunding] = await tx.select({ id: walletTransaction.id, amount: walletTransaction.amount, status: walletTransaction.status })
+          .from(walletTransaction)
+          .where(and(
+            eq(walletTransaction.reference, reference),
+            eq(walletTransaction.type, 'WALLET_FUNDING'),
+          ))
+          .limit(1)
+        if (!pendingFunding) return
+        if (pendingFunding.status === 'SUCCESS') return
+        await tx.update(walletAccount).set({
+          balance: sql`${walletAccount.balance} + ${pendingFunding.amount}`,
+          updatedAt: new Date(),
+        }).where(eq(walletAccount.id, walletFundingRec.walletId))
+        await tx.update(walletTransaction).set({
+          status: 'SUCCESS',
+          metadata: {
+            ...(walletFundingRec.metadata as Record<string, unknown> | null || {}),
+            paystackTransactionId: data.id?.toString() || null,
+            verifiedAt: new Date().toISOString(),
+          },
+          updatedAt: new Date(),
+        }).where(eq(walletTransaction.id, pendingFunding.id))
+      })
+    }
     if (schoolRec) {
       await db.update(school).set({ paymentStatus: 'PAID', updatedAt: new Date() }).where(eq(school.id, schoolRec.id))
       await db.update(schoolRegistrationApplication).set({ paymentStatus: 'SUCCESS', updatedAt: new Date() }).where(eq(schoolRegistrationApplication.schoolId, schoolRec.id))
@@ -394,6 +433,14 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
       if (metadata?.paymentType === 'SCHOOL_BULK_REGISTRATION') {
         await completeSchoolRegistrationBatch(reference, 'FAILED')
       }
+    }
+    if (walletFundingRec) {
+      await db.update(walletTransaction)
+        .set({ status: 'FAILED', updatedAt: new Date() })
+        .where(and(
+          eq(walletTransaction.id, walletFundingRec.id),
+          eq(walletTransaction.status, 'PENDING'),
+        ))
     }
     if (schoolRec) {
       await db.update(school).set({ paymentStatus: 'FAILED', updatedAt: new Date() }).where(and(eq(school.id, schoolRec.id), eq(school.paymentStatus, 'PENDING')))
@@ -656,6 +703,93 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
     const isFailed = event === 'charge.failed' && body.data?.status === 'failed'
     const amountKobo = body.data?.amount
     const currency = body.data?.currency
+
+    const walletFunding = await db.query.walletTransaction.findFirst({
+      where: and(
+        eq(walletTransaction.reference, reference),
+        eq(walletTransaction.type, 'WALLET_FUNDING'),
+      ),
+    })
+    if (walletFunding) {
+      if (isSuccess) {
+        if (currency !== 'NGN' || !paystackAmountMatches(amountKobo, Number(walletFunding.amount))) {
+          await recordEvent('REJECTED_AMOUNT')
+          await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
+          return { success: true, event, reference, note: 'Wallet funding amount or currency mismatch; balance was not credited' }
+        }
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT id FROM public.wallet_account WHERE id = ${walletFunding.walletId} FOR UPDATE`)
+          const [credited] = await tx.update(walletTransaction)
+            .set({ status: 'SUCCESS', updatedAt: new Date() })
+            .where(and(
+              eq(walletTransaction.id, walletFunding.id),
+              eq(walletTransaction.status, 'PENDING'),
+            ))
+            .returning({ id: walletTransaction.id })
+          if (credited) {
+            await tx.update(walletAccount)
+              .set({
+                balance: sql`${walletAccount.balance} + ${walletFunding.amount}`,
+                updatedAt: new Date(),
+              })
+              .where(eq(walletAccount.id, walletFunding.walletId))
+          }
+        })
+      } else if (isFailed) {
+        await db.update(walletTransaction)
+          .set({ status: 'FAILED', updatedAt: new Date() })
+          .where(and(
+            eq(walletTransaction.id, walletFunding.id),
+            eq(walletTransaction.status, 'PENDING'),
+          ))
+      } else {
+        await recordEvent('IGNORED')
+        await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
+        return { success: true, event, reference, note: 'Wallet funding event ignored' }
+      }
+
+      await recordEvent('PROCESSED')
+      await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
+      return { success: true, event, reference, note: 'Wallet funding transaction updated' }
+    }
+
+    const walletPayout = await db.query.walletTransaction.findFirst({
+      where: and(
+        eq(walletTransaction.reference, reference),
+        sql`${walletTransaction.type} IN ('WITHDRAWAL', 'PRIZE_WITHDRAWAL')`,
+      ),
+    })
+    if (walletPayout && (event === 'transfer.success' || event === 'transfer.failed')) {
+      if (currency !== 'NGN' || !paystackAmountMatches(amountKobo, Number(walletPayout.payoutAmount))) {
+        await recordEvent('REJECTED_AMOUNT')
+        await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
+        return { success: true, event, reference, note: 'Wallet payout amount or currency mismatch; transaction was not changed' }
+      }
+
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM public.wallet_account WHERE id = ${walletPayout.walletId} FOR UPDATE`)
+        const [updated] = await tx.update(walletTransaction)
+          .set({ status: event === 'transfer.success' ? 'SUCCESS' : 'FAILED', updatedAt: new Date() })
+          .where(and(
+            eq(walletTransaction.id, walletPayout.id),
+            eq(walletTransaction.status, 'PENDING'),
+          ))
+          .returning({ id: walletTransaction.id })
+
+        if (updated && event === 'transfer.failed') {
+          const refund = Math.abs(Number(walletPayout.amount)) + Number(walletPayout.platformFee)
+          await tx.update(walletAccount)
+            .set({
+              balance: sql`${walletAccount.balance} + ${refund.toFixed(2)}`,
+              updatedAt: new Date(),
+            })
+            .where(eq(walletAccount.id, walletPayout.walletId))
+        }
+      })
+      await recordEvent('PROCESSED')
+      await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
+      return { success: true, event, reference, note: 'Wallet payout status updated' }
+    }
 
     if (!isSuccess && !isFailed) {
       await recordEvent('IGNORED')

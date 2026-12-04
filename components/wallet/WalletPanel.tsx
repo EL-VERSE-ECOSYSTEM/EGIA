@@ -1,0 +1,312 @@
+'use client'
+
+import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { ArrowDownToLine, Loader2, LockKeyhole, ShieldAlert, Wallet } from 'lucide-react'
+
+type WalletData = {
+  role: 'TEACHER' | 'SCHOOL_ADMIN' | 'PARENT' | 'STUDENT'
+  balance: string
+  heldBalance: string
+  currency: string
+  isWalletLocked: boolean
+  pinLockedUntil: string | null
+  hasPin: boolean
+  bankAccount: { bankName: string; accountName: string; accountNumberLast4: string; isActive: boolean } | null
+  scholarshipHeld: string
+  transactions: Array<{
+    id: string
+    type: string
+    status: string
+    amount: string
+    platformFee: string
+    createdAt: string
+    reference: string
+  }>
+}
+
+type Bank = { name: string; code: string }
+type FeeOption = { studentId: string; studentName: string; feeType: string; amount: string }
+
+async function postJson(url: string, body: Record<string, string | number>, idempotencyKey?: string) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+  const result = await response.json() as { error?: string; message?: string; checkoutUrl?: string; status?: string; accountName?: string; bankName?: string }
+  if (!response.ok) throw new Error(result.error || 'Wallet request failed.')
+  return result
+}
+
+const formatNaira = (amount: string | number) =>
+  `NGN ${Number(amount || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+export function WalletPanel() {
+  const [data, setData] = useState<WalletData | null>(null)
+  const [banks, setBanks] = useState<Bank[]>([])
+  const [fees, setFees] = useState<FeeOption[]>([])
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [amount, setAmount] = useState('')
+  const [fundingAmount, setFundingAmount] = useState('1000')
+  const [selectedFee, setSelectedFee] = useState('')
+  const [pin, setPin] = useState('')
+  const [newPin, setNewPin] = useState('')
+  const [otp, setOtp] = useState('')
+  const [bankCode, setBankCode] = useState('')
+  const [accountNumber, setAccountNumber] = useState('')
+  const [otpMode, setOtpMode] = useState<'unlock' | 'reset' | null>(null)
+
+  const load = useCallback(async () => {
+    setError('')
+    try {
+      const [walletResponse, banksResponse] = await Promise.all([
+        fetch('/api/v1/wallet', { cache: 'no-store' }),
+        fetch('/api/v1/wallet/banks', { cache: 'no-store' }),
+      ])
+      const walletResult = await walletResponse.json() as WalletData & { error?: string }
+      const bankResult = await banksResponse.json() as { banks?: Bank[]; error?: string }
+      if (!walletResponse.ok) throw new Error(walletResult.error || 'Wallet could not be loaded.')
+      if (!banksResponse.ok) throw new Error(bankResult.error || 'Bank list could not be loaded.')
+      if (walletResult.role === 'PARENT') {
+        const feesResponse = await fetch('/api/v1/wallet/fees', { cache: 'no-store' })
+        const feesResult = await feesResponse.json() as { fees?: FeeOption[]; error?: string }
+        if (!feesResponse.ok) throw new Error(feesResult.error || 'School fees could not be loaded.')
+        setFees(feesResult.fees || [])
+      }
+      setData(walletResult)
+      setBanks(bankResult.banks || [])
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Wallet could not be loaded.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  const submit = async (event: FormEvent<HTMLFormElement>, action: () => Promise<void>) => {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      await action()
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'Wallet request failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveBankAccount = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
+    const result = await postJson('/api/v1/wallet/bank-account', { bankCode, accountNumber })
+    setAccountNumber('')
+    setMessage(`Verified ${result.accountName} at ${result.bankName}.`)
+    await load()
+  })
+
+  const paySchoolFee = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
+    const [studentId, feeType] = selectedFee.split('::')
+    if (!studentId || !feeType) throw new Error('Choose a linked student and school fee.')
+    await postJson('/api/v1/school/fees/pay', { studentId, feeType }, window.crypto.randomUUID())
+    setMessage('School fee paid successfully from your wallet.')
+    await load()
+  })
+
+  const savePin = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
+    await postJson('/api/v1/wallet/set-pin', { pin: newPin })
+    setNewPin('')
+    setMessage('Withdrawal PIN set.')
+    await load()
+  })
+
+  const withdraw = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
+    const withdrawalAmount = Number(amount)
+    const result = await postJson('/api/v1/wallet/withdraw', { amount: withdrawalAmount, pin }, window.crypto.randomUUID())
+    setMessage(`Withdrawal ${result.status?.toLowerCase() || 'submitted'}: ${formatNaira(withdrawalAmount)}. Fee: NGN 30.`)
+    setAmount('')
+    setPin('')
+    await load()
+  })
+
+  const fundWallet = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
+    const result = await postJson('/api/v1/wallet/fund', {
+      amount: Number(fundingAmount),
+    }, window.crypto.randomUUID())
+    window.location.assign(String(result.checkoutUrl))
+  })
+
+  const startOtp = async (mode: 'unlock' | 'reset') => {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const endpoint = mode === 'unlock' ? '/api/v1/wallet/unlock/request' : '/api/v1/wallet/reset-pin/request'
+      const result = await postJson(endpoint, {})
+      setOtpMode(mode)
+      setMessage(result.message || 'A verification code has been sent to your email.')
+    } catch (otpError) {
+      setError(otpError instanceof Error ? otpError.message : 'Could not send verification code.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirmOtp = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
+    if (otpMode === 'unlock') {
+      await postJson('/api/v1/wallet/unlock', { otp })
+      setMessage('Wallet unlocked.')
+    } else {
+      await postJson('/api/v1/wallet/reset-pin', { otp, pin: newPin })
+      setMessage('Withdrawal PIN reset.')
+      setNewPin('')
+    }
+    setOtp('')
+    setOtpMode(null)
+    await load()
+  })
+
+  if (loading) {
+    return <div className="my-6 flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"><Loader2 className="size-5 animate-spin" /> Loading wallet…</div>
+  }
+  if (!data) {
+    return <div className="my-6 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">{error || 'Wallet is unavailable.'}</div>
+  }
+
+  const minimumBalance = Number(amount || 0) + 30
+  const canWithdraw = ['TEACHER', 'SCHOOL_ADMIN', 'STUDENT'].includes(data.role)
+
+  return (
+    <section className="my-6 space-y-5 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-7" aria-label="Wallet">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="mb-2 flex items-center gap-2 text-sm font-bold text-indigo-700 dark:text-indigo-300"><Wallet className="size-4" /> {data.role === 'SCHOOL_ADMIN' ? 'School wallet' : 'Wallet'}</div>
+          <p className="text-3xl font-black tracking-tight text-slate-950 dark:text-white">{formatNaira(data.balance)}</p>
+          {data.role === 'STUDENT' && (
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+              Scholarship: {formatNaira(data.scholarshipHeld)} (held by school) — see transaction history.
+            </p>
+          )}
+          {data.heldBalance !== '0.00' && data.role === 'SCHOOL_ADMIN' && (
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">Scholarships held: {formatNaira(data.heldBalance)}</p>
+          )}
+        </div>
+        {data.bankAccount && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-700 dark:bg-slate-950">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">{data.bankAccount.bankName}</p>
+            <p className="mt-1 text-slate-600 dark:text-slate-300">{data.bankAccount.accountName} · •••• {data.bankAccount.accountNumberLast4}</p>
+          </div>
+        )}
+      </div>
+
+      {data.isWalletLocked && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+          <span className="flex items-center gap-2"><ShieldAlert className="size-4" /> Your wallet is currently locked. No funds can be withdrawn.</span>
+          <button type="button" disabled={busy} onClick={() => void startOtp('unlock')} className="rounded-lg border border-rose-300 px-3 py-2 font-semibold hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:hover:bg-rose-900/40">Unlock wallet</button>
+        </div>
+      )}
+
+      {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">{error}</p>}
+      {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">{message}</p>}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {data.role === 'PARENT' && (
+          <>
+            <form onSubmit={fundWallet} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
+              <h2 className="font-bold text-slate-900 dark:text-white">Fund wallet</h2>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-fund-amount">Amount (minimum NGN 100)</label>
+              <input id="wallet-fund-amount" type="number" min={100} step={1} required value={fundingAmount} onChange={(event) => setFundingAmount(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+              <button type="submit" disabled={busy} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500">
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <Wallet className="size-4" />} Continue to secure payment
+              </button>
+            </form>
+            <form onSubmit={paySchoolFee} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
+              <h2 className="font-bold text-slate-900 dark:text-white">Pay school fees</h2>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-school-fee">Linked student and fee</label>
+              <select id="wallet-school-fee" required value={selectedFee} onChange={(event) => setSelectedFee(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white">
+                <option value="">Select a fee</option>
+                {fees.map((fee) => <option key={`${fee.studentId}:${fee.feeType}`} value={`${fee.studentId}::${fee.feeType}`}>{fee.studentName} · {fee.feeType} · {formatNaira(fee.amount)}</option>)}
+              </select>
+              {fees.length === 0 && <p className="text-xs text-slate-500 dark:text-slate-400">No active fees for your linked students.</p>}
+              <button type="submit" disabled={busy || !selectedFee} className="h-11 w-full rounded-lg bg-indigo-700 px-4 text-sm font-bold text-white hover:bg-indigo-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500">Pay from wallet</button>
+            </form>
+          </>
+        )}
+        {canWithdraw && (
+          <form onSubmit={withdraw} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
+            <h2 className="font-bold text-slate-900 dark:text-white">Withdraw funds</h2>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-withdraw-amount">Amount (minimum NGN 1,000)</label>
+            <input id="wallet-withdraw-amount" type="number" min={1000} step={1} required value={amount} onChange={(event) => setAmount(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+            <p className="text-xs text-slate-600 dark:text-slate-400">Withdrawal amount: {formatNaira(Number(amount || 0))} · Fee: NGN 30 · Total deducted: {formatNaira(minimumBalance)}</p>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-withdraw-pin">6-digit wallet PIN</label>
+            <input id="wallet-withdraw-pin" type="password" inputMode="numeric" maxLength={6} required value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+            {!data.hasPin ? <p className="text-xs text-amber-700 dark:text-amber-300">Set a wallet PIN before your first withdrawal.</p> : null}
+            <button type="button" disabled={busy} onClick={() => void startOtp('reset')} className="text-xs font-semibold text-indigo-700 underline dark:text-indigo-300">Forgot PIN?</button>
+            <button type="submit" disabled={busy || data.isWalletLocked || !data.hasPin || !data.bankAccount?.isActive || Number(data.balance) < minimumBalance} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-indigo-700 px-4 text-sm font-bold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500">
+              {busy ? <Loader2 className="size-4 animate-spin" /> : <ArrowDownToLine className="size-4" />} Withdraw
+            </button>
+          </form>
+        )}
+
+        <div className="space-y-4 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
+          <h2 className="font-bold text-slate-900 dark:text-white">Wallet security</h2>
+          {!data.bankAccount && canWithdraw && (
+            <form onSubmit={saveBankAccount} className="space-y-3">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-bank">Payout bank</label>
+              <select id="wallet-bank" required value={bankCode} onChange={(event) => setBankCode(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white">
+                <option value="">Select a bank</option>
+                {banks.map((bank) => <option key={bank.code} value={bank.code}>{bank.name}</option>)}
+              </select>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-bank-account">10-digit account number</label>
+              <input id="wallet-bank-account" type="text" inputMode="numeric" maxLength={10} required value={accountNumber} onChange={(event) => setAccountNumber(event.target.value.replace(/\D/g, '').slice(0, 10))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+              <button type="submit" disabled={busy} className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Verify payout account</button>
+            </form>
+          )}
+
+          {!data.hasPin && (
+            <form onSubmit={savePin} className="space-y-3">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-new-pin">Set 6-digit withdrawal PIN</label>
+              <input id="wallet-new-pin" type="password" inputMode="numeric" maxLength={6} minLength={6} required value={newPin} onChange={(event) => setNewPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+              <button type="submit" disabled={busy} className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Set PIN</button>
+            </form>
+          )}
+
+          {otpMode && (
+            <form onSubmit={confirmOtp} className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-otp">Email verification code</label>
+              <input id="wallet-otp" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} required value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+              {otpMode === 'reset' && (
+                <>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-reset-pin">New 6-digit PIN</label>
+                  <input id="wallet-reset-pin" type="password" inputMode="numeric" maxLength={6} minLength={6} required value={newPin} onChange={(event) => setNewPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+                </>
+              )}
+              <button type="submit" disabled={busy} className="h-10 w-full rounded-lg bg-indigo-700 px-3 text-sm font-semibold text-white hover:bg-indigo-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500">Confirm</button>
+            </form>
+          )}
+          <p className="flex items-start gap-2 text-xs leading-5 text-slate-500 dark:text-slate-400"><LockKeyhole className="mt-0.5 size-3.5 shrink-0" /> PINs are stored as bcrypt hashes. Bank account numbers are encrypted at rest.</p>
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <h2 className="font-bold text-slate-900 dark:text-white">Recent wallet transactions</h2>
+        {data.transactions.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No wallet transactions yet.</p> : (
+          <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+            {data.transactions.slice(0, 12).map((transaction) => (
+              <div key={transaction.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
+                <div><p className="font-semibold text-slate-900 dark:text-slate-100">{transaction.type.replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{new Date(transaction.createdAt).toLocaleString()}</p></div>
+                <div className="text-right"><p className="font-bold text-slate-900 dark:text-slate-100">{formatNaira(transaction.amount)}</p><p className="text-xs text-slate-500">{transaction.status}</p></div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}

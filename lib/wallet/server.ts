@@ -1,0 +1,124 @@
+import { randomUUID } from 'node:crypto'
+import { and, eq } from 'drizzle-orm'
+import { auth } from '@/lib/auth'
+import { db } from '@/lib/db'
+import { school, student, teacher, user, walletAccount } from '@/lib/db/schema'
+
+export type WalletRole = 'TEACHER' | 'SCHOOL_ADMIN' | 'PARENT' | 'STUDENT' | 'SUPER_ADMIN'
+
+export async function getWalletContext() {
+  const session = await auth.getSession()
+  if (!session?.user) throw new Error('Unauthorized')
+
+  const role = session.user.role.toUpperCase()
+  const normalizedRole: WalletRole | null = role === 'ADMIN' || role === 'SCHOOL_ADMIN'
+    ? 'SCHOOL_ADMIN'
+    : role === 'TEACHER' || role === 'PARENT' || role === 'STUDENT' || role === 'PUPIL' || role === 'SUPER_ADMIN'
+      ? role === 'PUPIL' ? 'STUDENT' : role
+      : null
+  if (!normalizedRole) throw new Error('Wallet access is not available for this role.')
+
+  const profile = await db.query.user.findFirst({
+    where: eq(user.id, session.user.id),
+    columns: { schoolId: true, email: true },
+  })
+  let schoolId = session.user.schoolId || profile?.schoolId || null
+
+  if (normalizedRole === 'TEACHER') {
+    const record = await db.query.teacher.findFirst({
+      where: eq(teacher.userId, session.user.id),
+      columns: { schoolId: true },
+    })
+    schoolId = record?.schoolId || schoolId
+  } else if (normalizedRole === 'STUDENT') {
+    const record = await db.query.student.findFirst({
+      where: eq(student.userId, session.user.id),
+      columns: { schoolId: true },
+    })
+    schoolId = record?.schoolId || schoolId
+  }
+
+  if (normalizedRole !== 'SUPER_ADMIN' && !schoolId) {
+    throw new Error('Your school identity is not available.')
+  }
+
+  return {
+    userId: session.user.id,
+    email: profile?.email || session.user.email || '',
+    role: normalizedRole,
+    schoolId,
+    name: session.user.name || 'EL Learners user',
+  }
+}
+
+export async function getOrCreateWallet(context: Awaited<ReturnType<typeof getWalletContext>>) {
+  if (context.role === 'SUPER_ADMIN' || !context.schoolId) {
+    throw new Error('Super Admin accounts do not have a personal wallet.')
+  }
+
+  return context.role === 'SCHOOL_ADMIN'
+    ? getOrCreateSchoolWallet(context.schoolId)
+    : getOrCreateUserWallet(context.userId, context.schoolId)
+}
+
+export async function getOrCreateSchoolWallet(schoolId: string) {
+  const conditions = and(eq(walletAccount.schoolId, schoolId), eq(walletAccount.accountType, 'SCHOOL'))
+  let wallet = await db.query.walletAccount.findFirst({ where: conditions })
+  if (wallet) return wallet
+
+  const schoolExists = await db.query.school.findFirst({
+    where: eq(school.id, schoolId),
+    columns: { id: true },
+  })
+  if (!schoolExists) throw new Error('The active school could not be found.')
+
+  await db.insert(walletAccount).values({
+    id: randomUUID(),
+    accountType: 'SCHOOL',
+    userId: null,
+    schoolId,
+  }).onConflictDoNothing()
+
+  wallet = await db.query.walletAccount.findFirst({ where: conditions })
+  if (!wallet) throw new Error('Wallet could not be initialized.')
+  return wallet
+}
+
+export async function getOrCreateUserWallet(userId: string, schoolId: string) {
+  const conditions = and(eq(walletAccount.userId, userId), eq(walletAccount.accountType, 'USER'))
+  let wallet = await db.query.walletAccount.findFirst({ where: conditions })
+  if (wallet) return wallet
+
+  const schoolExists = await db.query.school.findFirst({
+    where: eq(school.id, schoolId),
+    columns: { id: true },
+  })
+  if (!schoolExists) throw new Error('The active school could not be found.')
+
+  await db.insert(walletAccount).values({
+    id: randomUUID(),
+    accountType: 'USER',
+    userId,
+    schoolId,
+  }).onConflictDoNothing()
+
+  wallet = await db.query.walletAccount.findFirst({ where: conditions })
+  if (!wallet) throw new Error('Wallet could not be initialized.')
+  return wallet
+}
+
+export function getPaystackSecret() {
+  const secret = process.env.PAYSTACK_SECRET_KEY
+  if (!secret) throw new Error('Wallet payout services are not configured.')
+  return secret
+}
+
+export function hasSameOrigin(request: Request) {
+  const origin = request.headers.get('origin')
+  if (!origin) return false
+  try {
+    return new URL(origin).origin === new URL(request.url).origin
+  } catch {
+    return false
+  }
+}

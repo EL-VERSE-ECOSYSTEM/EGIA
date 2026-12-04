@@ -60,6 +60,41 @@ export async function sendOtpEmail(to: string, otp: string) {
   });
 }
 
+export async function sendWalletLockSecurityEmail(params: { to: string; name: string; token: string }) {
+  const sender = process.env.GMAIL_USER
+  if (!sender) throw new Error('Missing required email environment variable: GMAIL_USER must be set.')
+  const lockUrl = `${getPublicSiteUrl()}/lock-wallet?token=${encodeURIComponent(params.token)}`
+  const safeName = escapeHtml(params.name)
+  await getTransporter().sendMail({
+    from: `"EL Learners App" <${sender}>`,
+    to: params.to,
+    subject: '⚠️ Security Alert: 3 Failed Withdrawal Attempts',
+    text: `Hello ${params.name}, we detected 3 failed attempts to withdraw funds from your EL LEARNERS wallet. Withdrawals are locked for 15 minutes. If this was not you, lock your wallet immediately: ${lockUrl}.`,
+    html: emailShell('Wallet security alert', `<h1 style="font-size:22px;line-height:1.3;margin:0 0 14px;color:#991b1b">Security Alert: 3 Failed Withdrawal Attempts</h1>
+      <p style="font-size:15px;line-height:1.6;color:#334155">Hello ${safeName},</p>
+      <p style="font-size:15px;line-height:1.6;color:#334155">We detected 3 failed attempts to withdraw funds from your EL LEARNERS wallet. As a security measure, withdrawals have been locked for 15 minutes.</p>
+      <p style="font-size:15px;line-height:1.6;color:#334155">Are you the one trying to withdraw? If not, lock your wallet immediately to prevent unauthorized access.</p>
+      <p style="margin:24px 0"><a href="${escapeHtml(lockUrl)}" style="display:inline-block;background:#b91c1c;color:#fff;text-decoration:none;padding:13px 20px;border-radius:8px;font-weight:700">Lock My Wallet Now</a></p>
+      <p style="font-size:13px;line-height:1.6;color:#475569">If this was you, please try again after 15 minutes or reset your PIN.</p>`),
+  })
+}
+
+export async function sendWalletEventEmail(params: { to: string; name: string; subject: string; message: string }) {
+  const sender = process.env.GMAIL_USER
+  if (!sender) throw new Error('Missing required email environment variable: GMAIL_USER must be set.')
+  const name = escapeHtml(params.name)
+  const message = escapeHtml(params.message)
+  await getTransporter().sendMail({
+    from: `"EL Learners App" <${sender}>`,
+    to: params.to,
+    subject: params.subject,
+    text: `Hello ${params.name}, ${params.message}`,
+    html: emailShell(params.subject, `<h1 style="font-size:22px;line-height:1.3;margin:0 0 14px;color:#102b4e">${escapeHtml(params.subject)}</h1>
+      <p style="font-size:15px;line-height:1.6;color:#334155">Hello ${name},</p>
+      <p style="font-size:15px;line-height:1.6;color:#334155">${message}</p>`),
+  })
+}
+
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({
     '&': '&amp;',
