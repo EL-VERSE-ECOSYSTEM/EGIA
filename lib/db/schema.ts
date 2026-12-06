@@ -130,9 +130,12 @@ export const userFcmToken = pgTable('user_fcm_tokens', {
 }, (t) => [foreignKey({ columns: [t.userId], foreignColumns: [user.id] }).onDelete('cascade'), unique().on(t.userId, t.token)])
 
 export const notificationHistory = pgTable('notification_history', {
-  id: text('id').primaryKey(), userId: text('user_id'), title: text('title').notNull(), body: text('body').notNull(), type: text('type').notNull(),
+  id: text('id').primaryKey(), userId: text('user_id'), schoolId: text('school_id'), eventKey: text('event_key'), title: text('title').notNull(), body: text('body').notNull(), type: text('type').notNull(),
   data: jsonb('data'), sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(), delivered: boolean('delivered').notNull().default(false), readAt: timestamp('read_at', { withTimezone: true }), link: text('link'), metadata: jsonb('metadata'),
-}, (t) => [foreignKey({ columns: [t.userId], foreignColumns: [user.id] }).onDelete('set null')])
+}, (t) => [
+  foreignKey({ columns: [t.userId], foreignColumns: [user.id] }).onDelete('set null'),
+  unique().on(t.userId, t.eventKey),
+])
 
 // ===== SCHOOL CORE TABLES =====
 export const student = pgTable('student', {

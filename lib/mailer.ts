@@ -2,15 +2,21 @@ import nodemailer from "nodemailer";
 
 let cachedTransporter: ReturnType<typeof nodemailer.createTransport> | null = null;
 
-function emailShell(title: string, content: string, footer = 'EL Learners App · Official Notification') {
+export function emailShell(title: string, content: string, footer = 'EL Learners App · Official Notification') {
+  const appLogo = absoluteImageUrl('/app-logo.png', '/logo.svg')
   return `<!doctype html><html><body style="margin:0;background:#f1f5f9;color:#0f172a;font-family:Arial,Helvetica,sans-serif">
   <div style="display:none;max-height:0;overflow:hidden">${escapeHtml(title)}</div>
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;padding:32px 12px"><tr><td align="center">
     <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#fff;border:1px solid #dbe3ee;border-radius:14px;overflow:hidden">
-      <tr><td style="background:#102b4e;padding:22px 30px;color:#fff"><div style="font-size:20px;font-weight:700;letter-spacing:.2px">EL Learners</div><div style="font-size:12px;color:#cbd8e8;margin-top:4px">Empowering Academic Excellence</div></td></tr>
-      <tr><td style="padding:30px">${content}</td></tr>
-      <tr><td style="padding:17px 30px;background:#f8fafc;border-top:1px solid #e2e8f0;color:#64748b;font-size:11px;line-height:1.5">${escapeHtml(footer)}<br>For assistance, contact your school administrator.</td></tr>
-    </table><div style="color:#94a3b8;font-size:10px;padding:14px">This is an official account notification from EL Learners.</div>
+      <tr><td style="background:#102b4e;padding:20px 30px;color:#fff">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+          <td width="52" valign="middle"><img src="${appLogo}" alt="EL Learners" width="48" height="48" style="display:block;border-radius:10px;object-fit:contain"></td>
+          <td style="padding-left:12px" valign="middle"><div style="font-size:20px;font-weight:700;letter-spacing:.2px;color:#fff">EL Learners</div><div style="font-size:12px;color:#cbd8e8;margin-top:4px">Empowering Academic Excellence</div></td>
+        </tr></table>
+      </td></tr>
+      <tr><td style="padding:32px 30px">${content}</td></tr>
+      <tr><td style="padding:18px 30px;background:#f8fafc;border-top:1px solid #e2e8f0;color:#64748b;font-size:11px;line-height:1.65">${escapeHtml(footer)}<br>For assistance, contact your school administrator or the EL Learners support team.</td></tr>
+    </table><div style="color:#94a3b8;font-size:10px;padding:14px;text-align:center">This is an official account notification from EL Learners.</div>
   </td></tr></table></body></html>`
 }
 

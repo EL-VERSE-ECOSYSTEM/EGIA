@@ -130,7 +130,7 @@ export async function POST(request: Request) {
           }
         }
         return NextResponse.json({
-          error: 'Your account has been temporarily locked for 15 minutes due to multiple incorrect PIN attempts. A security email has been sent to you.',
+          error: 'Your account has been temporarily locked for 15 minutes due to multiple incorrect PIN attempts.',
         }, { status: 429 })
       }
       return NextResponse.json({ error: 'Incorrect PIN.' }, { status: 401 })
