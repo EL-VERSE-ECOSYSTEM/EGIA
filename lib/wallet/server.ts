@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { auth } from '@/lib/auth'
+import { isSuperAdminEmail, isSuperAdminUser } from '@/lib/auth/super-admin'
 import { db } from '@/lib/db'
 import { school, student, teacher, user, walletAccount } from '@/lib/db/schema'
 
@@ -11,7 +12,11 @@ export async function getWalletContext() {
   if (!session?.user) throw new Error('Unauthorized')
 
   const role = session.user.role.toUpperCase()
-  const normalizedRole: WalletRole | null = role === 'ADMIN' || role === 'SCHOOL_ADMIN'
+  const isSuperAdmin = await isSuperAdminUser(session.user.id)
+    || await isSuperAdminEmail(session.user.email)
+  const normalizedRole: WalletRole | null = isSuperAdmin
+    ? 'SUPER_ADMIN'
+    : role === 'ADMIN' || role === 'SCHOOL_ADMIN'
     ? 'SCHOOL_ADMIN'
     : role === 'TEACHER' || role === 'PARENT' || role === 'STUDENT' || role === 'PUPIL' || role === 'SUPER_ADMIN'
       ? role === 'PUPIL' ? 'STUDENT' : role
