@@ -75,7 +75,7 @@ export function Sidebar({ role, isOpen = false, onClose }: SidebarProps) {
         { label: 'Pending Fees', icon: Clock, href: '/dashboard/admin/finance/fees/pending' },
         { label: 'Fees Structure', icon: CreditCard, href: '/dashboard/admin/finance/fees/structure' },
         { label: 'School Wallet', icon: Wallet, href: '/dashboard/admin/wallet' },
-        { label: 'Teacher Utility & Payroll', icon: Wallet, href: '/dashboard/admin/finance/teacher-requests' },
+        { label: 'VTU & Teacher Payroll', icon: Wallet, href: '/dashboard/super-admin/vtu' },
         { label: 'Communication Hub', icon: MessageSquare, href: '/dashboard/admin/communication' },
         { label: 'School Support', icon: HelpCircle, href: '/dashboard/admin/communication/support' },
         { label: 'Disputes', icon: Shield, href: '/dashboard/admin/communication/disputes' },

@@ -16,6 +16,7 @@ import {
   Building2,
   HelpCircle,
   Menu,
+  Smartphone,
 } from 'lucide-react'
 
 interface MobileNavProps {
@@ -45,6 +46,7 @@ export function MobileNav({ role, isSidebarOpen, onOpenSidebar }: MobileNavProps
         { label: 'Overview', icon: LayoutDashboard, href: '/dashboard/teacher/overview' },
         { label: 'Classes', icon: School, href: '/dashboard/teacher/my-classes' },
         { label: 'CBT', icon: GraduationCap, href: '/dashboard/teacher/assessments/create' },
+        { label: 'Wallet', icon: Wallet, href: '/dashboard/teacher/wallet' },
         { label: 'Messages', icon: MessageSquare, href: '/dashboard/teacher/communication/messages' },
       ],
     },
@@ -74,6 +76,8 @@ export function MobileNav({ role, isSidebarOpen, onOpenSidebar }: MobileNavProps
       items: [
         { label: 'Overview', icon: LayoutDashboard, href: '/dashboard/super-admin/overview' },
         { label: 'Schools', icon: Building2, href: '/dashboard/super-admin/schools' },
+        { label: 'Wallet', icon: Wallet, href: '/dashboard/super-admin/wallets' },
+        { label: 'VTU', icon: Smartphone, href: '/dashboard/super-admin/vtu' },
         { label: 'Users', icon: Users, href: '/dashboard/super-admin/users' },
         { label: 'Support', icon: HelpCircle, href: '/dashboard/super-admin/support' },
       ],
