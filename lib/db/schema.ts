@@ -1058,6 +1058,25 @@ export const teacherRequest = pgTable('teacher_request', {
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 })
 
+export const platformBillPurchase = pgTable('platform_bill_purchase', {
+  id: text('id').primaryKey(),
+  idempotencyKey: text('idempotency_key').notNull().unique(),
+  createdBy: text('created_by').notNull().references(() => user.id),
+  schoolId: text('school_id').references(() => school.id),
+  service: text('service').notNull(),
+  status: text('status').notNull().default('PROCESSING'),
+  paymentMethod: text('payment_method').notNull().default('PROVIDER_BALANCE'),
+  paymentReference: text('payment_reference').unique(),
+  encryptedProviderPayload: text('encrypted_provider_payload'),
+  encryptedProviderResult: text('encrypted_provider_result'),
+  amount: numeric('amount', { precision: 12, scale: 2 }),
+  providerReference: text('provider_reference'),
+  recipientMasked: text('recipient_masked'),
+  description: text('description'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const teacherWalletRelations = relations(teacherWallet, ({ one }) => ({
   teacher: one(teacher, { fields: [teacherWallet.teacherId], references: [teacher.id] }),
 }))

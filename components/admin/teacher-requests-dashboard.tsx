@@ -20,6 +20,7 @@ import {
 import { getAdminTeacherRequests, getAllTeachersWithWallets, approveTeacherRequest, payTeacherSalary, updateTeacherSalaryAmount, updateSchoolSalaryPaymentDateAction, getSchoolSalaryPaymentDateAction } from '@/app/actions/teacher'
 import { useRealtimeSubscription } from '@/hooks/useRealtimeSubscription'
 import { toast } from 'sonner'
+import { SuperAdminBillPurchase } from '@/components/admin/super-admin-bill-purchase'
 
 export function TeacherRequestsDashboard({ role }: { role: 'admin' | 'super-admin' }) {
   const [requests, setRequests] = useState<Awaited<ReturnType<typeof getAdminTeacherRequests>>>([])
@@ -144,7 +145,11 @@ export function TeacherRequestsDashboard({ role }: { role: 'admin' | 'super-admi
       <div className="p-8 max-w-7xl mx-auto space-y-10 min-h-screen">
         <div>
           <h1 className="text-4xl font-black text-slate-900 tracking-tight mb-2">VTU & Staff Payroll Approvals</h1>
-          <p className="text-slate-500 font-medium text-lg">Review teacher airtime/data VTU requests and disburse monthly salaries.</p>
+          <p className="text-slate-500 font-medium text-lg">
+            {role === 'super-admin'
+              ? 'Buy platform bills, review teacher VTU requests, and manage payroll.'
+              : 'Review teacher airtime/data VTU requests and disburse monthly salaries.'}
+          </p>
         </div>
 
         {loading ? (
@@ -161,6 +166,11 @@ export function TeacherRequestsDashboard({ role }: { role: 'admin' | 'super-admi
               <TabsTrigger value="payroll" className="font-black text-sm rounded-xl h-11 px-8 data-[state=active]:bg-white data-[state=active]:text-slate-900 data-[state=active]:shadow-sm">
                 Teacher Payroll Ledger
               </TabsTrigger>
+              {role === 'super-admin' && (
+                <TabsTrigger value="bill-purchases" className="font-black text-sm rounded-xl h-11 px-6 data-[state=active]:bg-white data-[state=active]:text-slate-900 data-[state=active]:shadow-sm">
+                  Buy bills
+                </TabsTrigger>
+              )}
             </TabsList>
 
             <TabsContent value="requests" className="space-y-6">
@@ -347,6 +357,12 @@ export function TeacherRequestsDashboard({ role }: { role: 'admin' | 'super-admi
                 </CardContent>
               </Card>
             </TabsContent>
+
+            {role === 'super-admin' && (
+              <TabsContent value="bill-purchases" className="space-y-6">
+                <SuperAdminBillPurchase />
+              </TabsContent>
+            )}
           </Tabs>
         )}
       </div>

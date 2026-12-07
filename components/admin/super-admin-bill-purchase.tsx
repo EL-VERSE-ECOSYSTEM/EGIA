@@ -1,0 +1,673 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { AlertTriangle, CheckCircle2, CreditCard, Loader2, RefreshCw, ShieldCheck, Wallet, Zap } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+
+type Service = 'AIRTIME' | 'DATA' | 'ELECTRICITY' | 'CABLE' | 'TALKMORE' | 'EXAM_PIN'
+type CatalogItem = Record<string, unknown>
+type PurchaseRecord = {
+  id: string
+  service: string
+  status: string
+  paymentMethod?: string
+  paymentReference?: string | null
+  amount: string | null
+  providerReference: string | null
+  recipientMasked: string | null
+  description: string | null
+  providerResult?: unknown
+  createdAt: string
+}
+type BillRole = 'super-admin' | 'teacher' | 'admin' | 'parent'
+
+const serviceNames: Record<Service, string> = {
+  AIRTIME: 'Airtime',
+  DATA: 'Mobile data',
+  ELECTRICITY: 'Electricity',
+  CABLE: 'Cable TV',
+  TALKMORE: 'Talkmore',
+  EXAM_PIN: 'Exam PINs',
+}
+
+const serviceLabels: Service[] = ['AIRTIME', 'DATA', 'ELECTRICITY', 'CABLE', 'TALKMORE', 'EXAM_PIN']
+
+export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRole }) {
+  const isSuperAdmin = role === 'super-admin'
+  const [service, setService] = useState<Service>('AIRTIME')
+  const [items, setItems] = useState<CatalogItem[]>([])
+  const [packages, setPackages] = useState<CatalogItem[]>([])
+  const [providerId, setProviderId] = useState('')
+  const [selectionId, setSelectionId] = useState('')
+  const [phone, setPhone] = useState('')
+  const [amount, setAmount] = useState('')
+  const [meterNumber, setMeterNumber] = useState('')
+  const [meterType, setMeterType] = useState<'PREPAID' | 'POSTPAID'>('PREPAID')
+  const [smartcardNumber, setSmartcardNumber] = useState('')
+  const [quantity, setQuantity] = useState('1')
+  const [verifiedMeter, setVerifiedMeter] = useState<unknown>(null)
+  const [loadingCatalog, setLoadingCatalog] = useState(false)
+  const [verifying, setVerifying] = useState(false)
+  const [purchasing, setPurchasing] = useState(false)
+  const [result, setResult] = useState<unknown>(null)
+  const [history, setHistory] = useState<PurchaseRecord[]>([])
+  const [loadingHistory, setLoadingHistory] = useState(true)
+  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK'>('WALLET')
+  const [walletPin, setWalletPin] = useState('')
+  const [walletBalance, setWalletBalance] = useState<string | null>(null)
+  const checkingPayments = useRef(false)
+
+  const requestCatalog = useCallback(async (targetService: Service, extra?: Record<string, string>) => {
+    const params = new URLSearchParams({ service: targetService, ...extra })
+    const url = isSuperAdmin ? '/api/v1/admin/vtu/catalog' : '/api/v1/bills/catalog'
+    const response = await fetch(`${url}?${params}`, { cache: 'no-store' })
+    const body = await response.json()
+    if (!response.ok) throw new Error(body.error || 'Bill options could not be loaded.')
+    return Array.isArray(body.data) ? body.data as CatalogItem[] : []
+  }, [isSuperAdmin])
+
+  const loadHistory = useCallback(async () => {
+    const response = await fetch(isSuperAdmin ? '/api/v1/admin/vtu/purchases' : '/api/v1/bills/purchases', { cache: 'no-store' })
+    const body = await response.json()
+    if (!response.ok) throw new Error(body.error || 'Purchase history could not be loaded.')
+    setHistory(Array.isArray(body.purchases) ? body.purchases as PurchaseRecord[] : [])
+    if (typeof body.walletBalance === 'string') setWalletBalance(body.walletBalance)
+  }, [isSuperAdmin])
+
+  useEffect(() => {
+    let active = true
+    setLoadingCatalog(true)
+    setItems([])
+    setPackages([])
+    setProviderId('')
+    setSelectionId('')
+    setVerifiedMeter(null)
+    requestCatalog(service).then((catalog) => {
+      if (active) setItems(catalog)
+    }).catch((error: unknown) => {
+      if (active) toast.error(error instanceof Error ? error.message : 'Bill options could not be loaded.')
+    }).finally(() => {
+      if (active) setLoadingCatalog(false)
+    })
+    return () => { active = false }
+  }, [requestCatalog, service])
+
+  useEffect(() => {
+    if (service !== 'CABLE' || !providerId) {
+      setPackages([])
+      return
+    }
+    let active = true
+    requestCatalog(service, { providerId }).then((catalog) => {
+      if (active) setPackages(catalog)
+    }).catch((error: unknown) => {
+      if (active) toast.error(error instanceof Error ? error.message : 'Cable packages could not be loaded.')
+    })
+    return () => { active = false }
+  }, [providerId, requestCatalog, service])
+
+  useEffect(() => {
+    if (service !== 'EXAM_PIN' || !selectionId) {
+      setPackages([])
+      return
+    }
+    let active = true
+    requestCatalog(service, { boardId: selectionId }).then((catalog) => {
+      if (active) setPackages(catalog)
+    }).catch((error: unknown) => {
+      if (active) toast.error(error instanceof Error ? error.message : 'Exam PIN details could not be loaded.')
+    })
+    return () => { active = false }
+  }, [requestCatalog, selectionId, service])
+
+  useEffect(() => {
+    setLoadingHistory(true)
+    loadHistory().catch((error: unknown) => {
+      toast.error(error instanceof Error ? error.message : 'Purchase history could not be loaded.')
+    }).finally(() => setLoadingHistory(false))
+  }, [loadHistory])
+
+  useEffect(() => {
+    if (isSuperAdmin) return
+    const callbackParams = new URLSearchParams(window.location.search)
+    const reference = callbackParams.get('reference') || callbackParams.get('trxref')
+    if (!reference) return
+    let active = true
+    fetch('/api/v1/bills/purchases/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference }),
+    }).then(async (response) => {
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.error || 'Payment status could not be confirmed.')
+      if (!active) return
+      setResult(body.data ?? null)
+      if (body.status === 'SUCCESS') toast.success('Payment confirmed and bill purchased.')
+      else if (body.status === 'PENDING_PAYMENT' || body.status === 'FULFILLING') toast.info('Payment is being confirmed. Refresh purchase history shortly.')
+      else toast.error(`Bill purchase status: ${body.status}. Check purchase history.`)
+      await loadHistory()
+    }).catch((error: unknown) => {
+      if (active) toast.error(error instanceof Error ? error.message : 'Payment status could not be confirmed.')
+    }).finally(() => {
+      if (active) window.history.replaceState({}, '', window.location.pathname)
+    })
+    return () => { active = false }
+  }, [isSuperAdmin, loadHistory])
+
+  useEffect(() => {
+    if (isSuperAdmin || !history.some((purchase) =>
+      purchase.paymentMethod === 'PAYSTACK'
+      && purchase.status === 'PENDING_PAYMENT'
+      && purchase.paymentReference,
+    )) return
+
+    const timer = window.setInterval(async () => {
+      if (checkingPayments.current) return
+      checkingPayments.current = true
+      try {
+        const pending = history.filter((purchase) =>
+          purchase.paymentMethod === 'PAYSTACK'
+          && purchase.status === 'PENDING_PAYMENT'
+          && purchase.paymentReference,
+        )
+        await Promise.all(pending.map(async (purchase) => {
+          const response = await fetch('/api/v1/bills/purchases/confirm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reference: purchase.paymentReference }),
+          })
+          if (!response.ok) throw new Error('Pending Paystack payment could not be refreshed.')
+        }))
+        await loadHistory()
+      } catch (error) {
+        console.error('Paystack bill status refresh failed.', error)
+      } finally {
+        checkingPayments.current = false
+      }
+    }, 12_000)
+
+    return () => window.clearInterval(timer)
+  }, [history, isSuperAdmin, loadHistory])
+
+  const amountPreview = useMemo(() => {
+    if (service === 'DATA') return itemPrice(items.find((item) => itemId(item) === selectionId))
+    if (service === 'CABLE') return itemPrice(packages.find((item) => itemId(item) === selectionId))
+    if (service === 'EXAM_PIN') return itemPrice(packages[0]) * Number(quantity || 0)
+    return Number(amount)
+  }, [amount, items, packages, quantity, selectionId, service])
+
+  async function verifyMeter() {
+    if (!providerId || !meterNumber) {
+      toast.error('Choose an electricity provider and enter the meter number.')
+      return
+    }
+    setVerifying(true)
+    setVerifiedMeter(null)
+    try {
+      const response = await fetch(isSuperAdmin ? '/api/v1/admin/vtu/verify-electricity' : '/api/v1/bills/electricity/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId, meterNumber, meterType }),
+      })
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.error || 'The meter could not be verified.')
+      setVerifiedMeter(body.data ?? {})
+      toast.success('Meter verified. Confirm the customer details before continuing.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The meter could not be verified.')
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  async function submitPurchase(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const paymentCopy = isSuperAdmin
+      ? 'This uses the configured DirectCoupon balance.'
+      : paymentMethod === 'WALLET' ? 'The amount will be deducted from your wallet.' : 'You will be redirected to Paystack.'
+    if (!window.confirm(`Confirm ${serviceNames[service]} purchase${amountPreview > 0 ? ` for ₦${amountPreview.toLocaleString()}` : ''}? ${paymentCopy}`)) return
+
+    const body = buildPurchaseBody({
+      service,
+      selectionId,
+      providerId,
+      phone,
+      amount,
+      meterNumber,
+      meterType,
+      smartcardNumber,
+      quantity,
+      verifiedMeter,
+    })
+    if (!body) {
+      toast.error('Complete the required bill details before purchasing.')
+      return
+    }
+    if (!isSuperAdmin && paymentMethod === 'WALLET' && !/^\d{6}$/.test(walletPin)) {
+      toast.error('Enter your six-digit wallet PIN.')
+      return
+    }
+
+    setPurchasing(true)
+    setResult(null)
+    try {
+      const response = await fetch(isSuperAdmin ? '/api/v1/admin/vtu/purchases' : '/api/v1/bills/purchases', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(isSuperAdmin ? body : {
+          paymentMethod,
+          ...(paymentMethod === 'WALLET' ? { pin: walletPin } : {}),
+          bill: body,
+        }),
+      })
+      const responseBody = await response.json()
+      if (!response.ok) {
+        setResult(responseBody)
+        throw new Error(responseBody.error || 'The purchase could not be completed.')
+      }
+      if (!isSuperAdmin && typeof responseBody.authorizationUrl === 'string') {
+        window.location.assign(responseBody.authorizationUrl)
+        return
+      }
+      setResult(responseBody.data ?? responseBody)
+      setWalletPin('')
+      toast.success('Bill purchase completed.')
+      await loadHistory()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The purchase could not be completed.')
+      loadHistory().catch((historyError: unknown) => {
+        console.error('VTU history refresh failed.', historyError)
+      })
+    } finally {
+      setPurchasing(false)
+    }
+  }
+
+  const networkServices = service === 'AIRTIME' || service === 'TALKMORE'
+  const providerServices = service === 'ELECTRICITY' || service === 'CABLE'
+  const catalogForSelection = service === 'CABLE' ? packages : service === 'EXAM_PIN' ? packages : items
+  const selectedProduct = catalogForSelection.find((item) => itemId(item) === selectionId)
+
+  return (
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(340px,0.8fr)]">
+      <Card className="overflow-hidden rounded-3xl border border-slate-200 shadow-sm">
+        <CardHeader className="border-b border-slate-100 bg-slate-950 px-6 py-6 text-white sm:px-8">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <CardTitle className="text-2xl font-black tracking-tight">Pay a bill</CardTitle>
+              <CardDescription className="mt-2 max-w-xl text-slate-300">
+                {isSuperAdmin
+                  ? 'Airtime, data, electricity, cable TV, Talkmore, and exam PINs use the configured provider balance.'
+                  : 'Buy airtime, data, electricity, cable TV, Talkmore, and exam PINs with your wallet or Paystack.'}
+              </CardDescription>
+            </div>
+            <span className="rounded-2xl bg-violet-500/15 p-3 text-violet-200">
+              <Zap className="h-6 w-6" aria-hidden="true" />
+            </span>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-6 p-6 sm:p-8">
+          {!isSuperAdmin && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4" aria-label="Wallet balance">
+              <div>
+                <p className="text-xs font-semibold text-slate-500">Available wallet balance</p>
+                <p className="mt-1 text-xl font-black text-slate-900">
+                  {walletBalance === null ? '—' : `₦${Number(walletBalance).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+                </p>
+              </div>
+              <a href={`/${role === 'admin' ? 'dashboard/admin' : `dashboard/${role}`}/wallet`} className="text-sm font-bold text-violet-800 underline-offset-4 hover:underline">
+                Open wallet
+              </a>
+            </section>
+          )}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {serviceLabels.map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => setService(option)}
+                aria-pressed={service === option}
+                className={`min-h-11 rounded-xl border px-3 py-2 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-600 focus-visible:ring-offset-2 ${
+                  service === option
+                    ? 'border-violet-700 bg-violet-700 text-white'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-violet-300 hover:bg-violet-50'
+                }`}
+              >
+                {serviceNames[option]}
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={submitPurchase} className="space-y-5">
+            {loadingCatalog ? (
+              <div className="flex min-h-32 items-center justify-center gap-3 text-sm font-semibold text-slate-500">
+                <Loader2 className="h-5 w-5 animate-spin text-violet-700" /> Loading provider options
+              </div>
+            ) : (
+              <>
+                {networkServices && (
+                  <Field label="Network">
+                    <Select value={selectionId} onChange={(value) => setSelectionId(value)} options={items} placeholder="Choose a network" />
+                  </Field>
+                )}
+
+                {service === 'DATA' && (
+                  <Field label="Data plan">
+                    <Select value={selectionId} onChange={(value) => setSelectionId(value)} options={items} placeholder="Choose a data plan" />
+                  </Field>
+                )}
+
+                {providerServices && (
+                  <Field label={service === 'CABLE' ? 'TV provider' : 'Electricity provider'}>
+                    <Select value={providerId} onChange={(value) => { setProviderId(value); setSelectionId('') }} options={items} placeholder="Choose a provider" />
+                  </Field>
+                )}
+
+                {service === 'CABLE' && providerId && (
+                  <Field label="Subscription package">
+                    <Select value={selectionId} onChange={(value) => setSelectionId(value)} options={packages} placeholder="Choose a package" />
+                  </Field>
+                )}
+
+                {service === 'EXAM_PIN' && (
+                  <>
+                    <Field label="Exam board">
+                      <Select value={selectionId} onChange={(value) => setSelectionId(value)} options={items} placeholder="Choose an exam board" />
+                    </Field>
+                    <Field label="Quantity">
+                      <input className={inputClass} type="number" min="1" max="20" value={quantity} onChange={(event) => setQuantity(event.target.value)} required />
+                    </Field>
+                    {packages[0] && <p className="text-sm text-slate-600">Price per PIN: ₦{itemPrice(packages[0]).toLocaleString()}</p>}
+                  </>
+                )}
+
+                {(networkServices || service === 'DATA') && (
+                  <Field label="Phone number">
+                    <input className={inputClass} inputMode="tel" autoComplete="tel" maxLength={16} value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="e.g. 08012345678" required />
+                  </Field>
+                )}
+
+                {(service === 'AIRTIME' || service === 'TALKMORE' || service === 'ELECTRICITY') && (
+                  <Field label="Amount (₦)">
+                    <input className={inputClass} type="number" min={service === 'ELECTRICITY' ? 500 : 50} max={service === 'ELECTRICITY' ? 1_000_000 : 500_000} step="1" value={amount} onChange={(event) => setAmount(event.target.value)} required />
+                  </Field>
+                )}
+
+                {service === 'ELECTRICITY' && (
+                  <>
+                    <Field label="Meter number">
+                      <input className={inputClass} maxLength={32} value={meterNumber} onChange={(event) => { setMeterNumber(event.target.value); setVerifiedMeter(null) }} required />
+                    </Field>
+                    <Field label="Meter type">
+                      <select className={inputClass} value={meterType} onChange={(event) => { setMeterType(event.target.value as 'PREPAID' | 'POSTPAID'); setVerifiedMeter(null) }}>
+                        <option value="PREPAID">Prepaid</option>
+                        <option value="POSTPAID">Postpaid</option>
+                      </select>
+                    </Field>
+                    <Button type="button" variant="outline" onClick={verifyMeter} disabled={verifying || !providerId || !meterNumber} className="h-11 rounded-xl border-violet-200 text-violet-800">
+                      {verifying ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />}
+                      Verify meter
+                    </Button>
+                    {verifiedMeter !== null && <SafeDetails value={verifiedMeter} />}
+                  </>
+                )}
+
+                {service === 'CABLE' && providerId && (
+                  <Field label="Smartcard number">
+                    <input className={inputClass} maxLength={32} value={smartcardNumber} onChange={(event) => setSmartcardNumber(event.target.value)} required />
+                  </Field>
+                )}
+
+                {selectedProduct && service !== 'EXAM_PIN' && amountPreview > 0 && (
+                  <p className="rounded-xl bg-violet-50 px-4 py-3 text-sm font-semibold text-violet-900">
+                    Provider price: ₦{amountPreview.toLocaleString()}
+                  </p>
+                )}
+
+                {!isSuperAdmin && (
+                  <>
+                    <fieldset className="space-y-3">
+                      <legend className="text-sm font-semibold text-slate-800">Payment method</legend>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <PaymentChoice
+                          selected={paymentMethod === 'WALLET'}
+                          onClick={() => setPaymentMethod('WALLET')}
+                          icon={<Wallet className="h-4 w-4" />}
+                          title="Wallet"
+                          description="Pay from your available balance"
+                        />
+                        <PaymentChoice
+                          selected={paymentMethod === 'PAYSTACK'}
+                          onClick={() => setPaymentMethod('PAYSTACK')}
+                          icon={<CreditCard className="h-4 w-4" />}
+                          title="Paystack"
+                          description="Pay securely online"
+                        />
+                      </div>
+                    </fieldset>
+                    {paymentMethod === 'WALLET' && (
+                      <Field label="Six-digit wallet PIN">
+                        <input className={inputClass} type="password" inputMode="numeric" autoComplete="current-password" maxLength={6} value={walletPin} onChange={(event) => setWalletPin(event.target.value.replace(/\D/g, '').slice(0, 6))} required />
+                      </Field>
+                    )}
+                  </>
+                )}
+
+                {items.length === 0 && !loadingCatalog && (
+                  <p className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                    No options were returned. Refresh the provider catalog or check the DirectCoupon configuration.
+                  </p>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={purchasing || loadingCatalog || items.length === 0 || (service === 'ELECTRICITY' && verifiedMeter === null)}
+                  className="h-12 w-full rounded-xl bg-violet-700 font-bold text-white hover:bg-violet-800"
+                >
+                  {purchasing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Zap className="mr-2 h-4 w-4" />}
+                  {purchasing ? 'Processing purchase' : `${isSuperAdmin ? 'Buy' : 'Continue'} ${serviceNames[service]}`}
+                </Button>
+              </>
+            )}
+          </form>
+
+          {result !== null && (
+            <SafeDetails value={result} title="Provider response" />
+          )}
+          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            If the provider response is uncertain, the transaction is marked unknown. Check the provider balance and history before attempting another purchase.
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="rounded-3xl border border-slate-200 shadow-sm">
+        <CardHeader className="border-b border-slate-100 px-6 py-5">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <CardTitle className="text-lg font-extrabold text-slate-900">Recent purchases</CardTitle>
+              <CardDescription className="mt-1">Last 50 bill transactions.</CardDescription>
+            </div>
+            <Button type="button" variant="outline" size="icon" aria-label="Refresh purchases" onClick={() => loadHistory().catch((error: unknown) => toast.error(error instanceof Error ? error.message : 'History could not be loaded.'))}>
+              <RefreshCw className="h-4 w-4" />
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          {loadingHistory ? (
+            <div className="flex items-center justify-center gap-2 p-8 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" /> Loading history</div>
+          ) : history.length === 0 ? (
+            <p className="p-8 text-sm text-slate-500">No platform bill purchases yet.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {history.map((purchase) => (
+                <li key={purchase.id} className="flex items-start justify-between gap-3 px-5 py-4">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-slate-900">{purchase.description || serviceNames[purchase.service as Service] || purchase.service}</p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {purchase.recipientMasked || 'No recipient'} · {purchase.paymentMethod || 'Provider balance'} · {new Date(purchase.createdAt).toLocaleString()}
+                    </p>
+                    {purchase.amount && <p className="mt-1 text-sm font-semibold text-slate-700">₦{Number(purchase.amount).toLocaleString()}</p>}
+                    {purchase.providerResult != null && (
+                      <details className="mt-2 text-xs">
+                        <summary className="cursor-pointer font-semibold text-violet-800">View purchase details</summary>
+                        <SafeDetails value={purchase.providerResult} title="Purchase details" />
+                      </details>
+                    )}
+                  </div>
+                  <StatusBadge status={purchase.status} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+const inputClass = 'min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus-visible:border-violet-700 focus-visible:ring-2 focus-visible:ring-violet-200'
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="block space-y-2 text-sm font-semibold text-slate-800">
+      <span>{label}</span>
+      {children}
+    </label>
+  )
+}
+
+function PaymentChoice({
+  selected,
+  onClick,
+  icon,
+  title,
+  description,
+}: {
+  selected: boolean
+  onClick: () => void
+  icon: ReactNode
+  title: string
+  description: string
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className={`flex min-h-16 items-center gap-3 rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-600 ${
+        selected ? 'border-violet-700 bg-violet-50 text-violet-950' : 'border-slate-200 bg-white text-slate-700 hover:border-violet-300'
+      }`}
+    >
+      <span className="rounded-lg bg-white p-2 text-violet-800 shadow-sm">{icon}</span>
+      <span>
+        <span className="block text-sm font-bold">{title}</span>
+        <span className="mt-0.5 block text-xs text-slate-500">{description}</span>
+      </span>
+    </button>
+  )
+}
+
+function Select({ value, onChange, options, placeholder }: { value: string; onChange: (value: string) => void; options: CatalogItem[]; placeholder: string }) {
+  return (
+    <select className={inputClass} value={value} onChange={(event) => onChange(event.target.value)} required>
+      <option value="">{placeholder}</option>
+      {options.map((option, index) => {
+        const id = itemId(option)
+        return <option key={`${id}-${index}`} value={id}>{itemName(option)}</option>
+      })}
+    </select>
+  )
+}
+
+function SafeDetails({ value, title = 'Details to confirm' }: { value: unknown; title?: string }) {
+  return (
+    <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4" aria-live="polite">
+      <h3 className="mb-2 flex items-center gap-2 text-sm font-bold text-emerald-900">
+        <CheckCircle2 className="h-4 w-4" /> {title}
+      </h3>
+      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-emerald-950">{formatDetails(value)}</pre>
+    </section>
+  )
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const success = status === 'SUCCESS'
+  const unknown = status === 'UNKNOWN' || status === 'PROCESSING'
+  const colors = success
+    ? 'bg-emerald-100 text-emerald-800'
+    : unknown ? 'bg-amber-100 text-amber-900' : 'bg-rose-100 text-rose-800'
+  return <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${colors}`}>{status}</span>
+}
+
+function itemId(item?: CatalogItem) {
+  if (!item) return ''
+  for (const key of ['id', 'plan_id', 'network_id', 'provider_id', 'package_id', 'board_id']) {
+    const value = item[key]
+    if (typeof value === 'string' || typeof value === 'number') return String(value)
+  }
+  return ''
+}
+
+function itemName(item: CatalogItem) {
+  for (const key of ['name', 'network_name', 'provider_name', 'plan_name', 'plan_size', 'package_name', 'board_name', 'description']) {
+    const value = item[key]
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return itemId(item) || 'Unnamed option'
+}
+
+function itemPrice(item?: CatalogItem) {
+  if (!item) return 0
+  for (const key of ['amount', 'price', 'cost']) {
+    const value = Number(item[key])
+    if (Number.isFinite(value) && value > 0) return value
+  }
+  return 0
+}
+
+function formatDetails(value: unknown) {
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return 'Provider details are unavailable.'
+  }
+}
+
+function buildPurchaseBody(input: {
+  service: Service
+  selectionId: string
+  providerId: string
+  phone: string
+  amount: string
+  meterNumber: string
+  meterType: 'PREPAID' | 'POSTPAID'
+  smartcardNumber: string
+  quantity: string
+  verifiedMeter: unknown
+}) {
+  const sum = Number(input.amount)
+  if (input.service === 'AIRTIME' || input.service === 'TALKMORE') {
+    return input.selectionId && input.phone && Number.isInteger(sum) ? { service: input.service, networkId: input.selectionId, phone: input.phone, amount: sum } : null
+  }
+  if (input.service === 'DATA') {
+    return input.selectionId && input.phone ? { service: input.service, planId: input.selectionId, phone: input.phone } : null
+  }
+  if (input.service === 'ELECTRICITY') {
+    return input.providerId && input.meterNumber && input.verifiedMeter !== null && Number.isInteger(sum)
+      ? { service: input.service, providerId: input.providerId, meterNumber: input.meterNumber, meterType: input.meterType, amount: sum }
+      : null
+  }
+  if (input.service === 'CABLE') {
+    return input.providerId && input.selectionId && input.smartcardNumber
+      ? { service: input.service, providerId: input.providerId, packageId: input.selectionId, smartcardNumber: input.smartcardNumber }
+      : null
+  }
+  const count = Number(input.quantity)
+  return input.selectionId && Number.isInteger(count) ? { service: input.service, boardId: input.selectionId, quantity: count } : null
+}

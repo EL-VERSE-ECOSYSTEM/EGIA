@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { processPaystackWebhook } from '@/lib/payments/service'
+import { completePaystackBillPurchase } from '@/lib/vtu/complete-paystack-purchase'
 
 const MAX_WEBHOOK_BYTES = 1_000_000
 
@@ -55,6 +56,10 @@ export async function POST(req: Request) {
 
     if (!result.success) {
       return NextResponse.json({ error: result.error }, { status: 400 })
+    }
+
+    if (result.reference?.startsWith('bill-')) {
+      await completePaystackBillPurchase(result.reference)
     }
 
     return NextResponse.json({ received: true, ...result }, { status: 200 })
