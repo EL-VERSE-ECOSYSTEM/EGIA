@@ -43,6 +43,8 @@ export async function getWalletContext() {
     schoolId = record?.schoolId || schoolId
   }
 
+  // Super Admin personal wallets are platform-level: schoolId may be null.
+  // All other roles require a school identity.
   if (normalizedRole !== 'SUPER_ADMIN' && !schoolId) {
     throw new Error('Your school identity is not available.')
   }
@@ -57,13 +59,35 @@ export async function getWalletContext() {
 }
 
 export async function getOrCreateWallet(context: Awaited<ReturnType<typeof getWalletContext>>) {
-  if (context.role === 'SUPER_ADMIN' || !context.schoolId) {
-    throw new Error('Super Admin accounts do not have a personal wallet.')
+  // Super Admin gets a platform-level personal wallet (schoolId may be null).
+  if (context.role === 'SUPER_ADMIN') {
+    return getOrCreatePlatformWallet(context.userId)
+  }
+
+  if (!context.schoolId) {
+    throw new Error('Your school identity is not available.')
   }
 
   return context.role === 'SCHOOL_ADMIN'
     ? getOrCreateSchoolWallet(context.schoolId)
     : getOrCreateUserWallet(context.userId, context.schoolId)
+}
+
+async function getOrCreatePlatformWallet(userId: string) {
+  const conditions = and(eq(walletAccount.userId, userId), eq(walletAccount.accountType, 'USER'))
+  let wallet = await db.query.walletAccount.findFirst({ where: conditions })
+  if (wallet) return wallet
+
+  await db.insert(walletAccount).values({
+    id: randomUUID(),
+    accountType: 'USER',
+    userId,
+    schoolId: null,
+  }).onConflictDoNothing()
+
+  wallet = await db.query.walletAccount.findFirst({ where: conditions })
+  if (!wallet) throw new Error('Wallet could not be initialized.')
+  return wallet
 }
 
 export async function getOrCreateSchoolWallet(schoolId: string) {

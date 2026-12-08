@@ -602,7 +602,8 @@ export const walletAccount = pgTable('wallet_account', {
   id: text('id').primaryKey(),
   accountType: text('account_type').notNull(), // USER or SCHOOL
   userId: text('user_id'),
-  schoolId: text('school_id').notNull(),
+  // school_id is nullable for platform-level (Super Admin) personal wallets
+  schoolId: text('school_id'),
   balance: numeric('balance', { precision: 12, scale: 2 }).notNull().default('0.00'),
   heldBalance: numeric('held_balance', { precision: 12, scale: 2 }).notNull().default('0.00'),
   currency: text('currency').notNull().default('NGN'),
@@ -642,7 +643,8 @@ export const walletTransaction = pgTable('wallet_transaction', {
   id: text('id').primaryKey(),
   reference: text('reference').notNull().unique(),
   walletId: text('wallet_id').notNull(),
-  schoolId: text('school_id').notNull(),
+  // school_id is nullable for platform-level (Super Admin) wallet transactions
+  schoolId: text('school_id'),
   userId: text('user_id'),
   type: text('type').notNull(),
   status: text('status').notNull().default('PENDING'),

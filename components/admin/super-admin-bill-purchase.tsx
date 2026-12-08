@@ -54,7 +54,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   const [result, setResult] = useState<unknown>(null)
   const [history, setHistory] = useState<PurchaseRecord[]>([])
   const [loadingHistory, setLoadingHistory] = useState(true)
-  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK'>('WALLET')
+  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK' | 'PROVIDER_BALANCE'>('PROVIDER_BALANCE')
   const [walletPin, setWalletPin] = useState('')
   const [walletBalance, setWalletBalance] = useState<string | null>(null)
   const checkingPayments = useRef(false)
@@ -130,12 +130,11 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   }, [loadHistory])
 
   useEffect(() => {
-    if (isSuperAdmin) return
     const callbackParams = new URLSearchParams(window.location.search)
     const reference = callbackParams.get('reference') || callbackParams.get('trxref')
     if (!reference) return
     let active = true
-    fetch('/api/v1/bills/purchases/confirm', {
+    fetch(isSuperAdmin ? '/api/v1/admin/vtu/purchases/confirm' : '/api/v1/bills/purchases/confirm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reference }),
@@ -157,11 +156,12 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   }, [isSuperAdmin, loadHistory])
 
   useEffect(() => {
-    if (isSuperAdmin || !history.some((purchase) =>
+    const hasPendingPaystack = history.some((purchase) =>
       purchase.paymentMethod === 'PAYSTACK'
-      && purchase.status === 'PENDING_PAYMENT'
+      && (purchase.status === 'PENDING_PAYMENT' || purchase.status === 'INITIALIZING_PAYMENT')
       && purchase.paymentReference,
-    )) return
+    )
+    if (!hasPendingPaystack) return
 
     const timer = window.setInterval(async () => {
       if (checkingPayments.current) return
@@ -169,11 +169,11 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       try {
         const pending = history.filter((purchase) =>
           purchase.paymentMethod === 'PAYSTACK'
-          && purchase.status === 'PENDING_PAYMENT'
+          && (purchase.status === 'PENDING_PAYMENT' || purchase.status === 'INITIALIZING_PAYMENT')
           && purchase.paymentReference,
         )
         await Promise.all(pending.map(async (purchase) => {
-          const response = await fetch('/api/v1/bills/purchases/confirm', {
+          const response = await fetch(isSuperAdmin ? '/api/v1/admin/vtu/purchases/confirm' : '/api/v1/bills/purchases/confirm', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ reference: purchase.paymentReference }),
@@ -245,7 +245,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       toast.error('Complete the required bill details before purchasing.')
       return
     }
-    if (!isSuperAdmin && paymentMethod === 'WALLET' && !/^\d{6}$/.test(walletPin)) {
+    if (isSuperAdmin && paymentMethod === 'WALLET' && !/^\d{6}$/.test(walletPin)) {
       toast.error('Enter your six-digit wallet PIN.')
       return
     }
@@ -259,7 +259,11 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
           'Content-Type': 'application/json',
           'X-Idempotency-Key': crypto.randomUUID(),
         },
-        body: JSON.stringify(isSuperAdmin ? body : {
+        body: JSON.stringify(isSuperAdmin ? {
+          paymentMethod,
+          ...(paymentMethod === 'WALLET' ? { pin: walletPin } : {}),
+          bill: body,
+        } : {
           paymentMethod,
           ...(paymentMethod === 'WALLET' ? { pin: walletPin } : {}),
           bill: body,
@@ -302,7 +306,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
               <CardTitle className="text-2xl font-black tracking-tight">Pay a bill</CardTitle>
               <CardDescription className="mt-2 max-w-xl text-slate-300">
                 {isSuperAdmin
-                  ? 'Airtime, data, electricity, cable TV, Talkmore, and exam PINs use the configured provider balance.'
+                  ? 'Buy airtime, data, electricity, cable TV, Talkmore, and exam PINs from your wallet, Paystack, or the configured provider balance.'
                   : 'Buy airtime, data, electricity, cable TV, Talkmore, and exam PINs with your wallet or Paystack.'}
               </CardDescription>
             </div>
@@ -312,19 +316,17 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
           </div>
         </CardHeader>
         <CardContent className="space-y-6 p-6 sm:p-8">
-          {!isSuperAdmin && (
-            <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4" aria-label="Wallet balance">
-              <div>
-                <p className="text-xs font-semibold text-slate-500">Available wallet balance</p>
-                <p className="mt-1 text-xl font-black text-slate-900">
-                  {walletBalance === null ? '—' : `₦${Number(walletBalance).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
-                </p>
-              </div>
-              <a href={`/${role === 'admin' ? 'dashboard/admin' : `dashboard/${role}`}/wallet`} className="text-sm font-bold text-violet-800 underline-offset-4 hover:underline">
-                Open wallet
-              </a>
-            </section>
-          )}
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4" aria-label="Wallet balance">
+            <div>
+              <p className="text-xs font-semibold text-slate-500">Available wallet balance</p>
+              <p className="mt-1 text-xl font-black text-slate-900">
+                {walletBalance === null ? '—' : `₦${Number(walletBalance).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+              </p>
+            </div>
+            <a href={`/${role === 'admin' ? 'dashboard/admin' : `dashboard/${role}`}/wallet`} className="text-sm font-bold text-violet-800 underline-offset-4 hover:underline">
+              Open wallet
+            </a>
+          </section>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {serviceLabels.map((option) => (
               <button
@@ -429,11 +431,11 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                   </p>
                 )}
 
-                {!isSuperAdmin && (
+                {(!isSuperAdmin || paymentMethod !== undefined) && (
                   <>
                     <fieldset className="space-y-3">
                       <legend className="text-sm font-semibold text-slate-800">Payment method</legend>
-                      <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="grid gap-3 sm:grid-cols-3">
                         <PaymentChoice
                           selected={paymentMethod === 'WALLET'}
                           onClick={() => setPaymentMethod('WALLET')}
@@ -447,6 +449,13 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                           icon={<CreditCard className="h-4 w-4" />}
                           title="Paystack"
                           description="Pay securely online"
+                        />
+                        <PaymentChoice
+                          selected={paymentMethod === 'PROVIDER_BALANCE'}
+                          onClick={() => setPaymentMethod('PROVIDER_BALANCE')}
+                          icon={<Zap className="h-4 w-4" />}
+                          title="Provider balance"
+                          description="Use the configured platform balance"
                         />
                       </div>
                     </fieldset>
