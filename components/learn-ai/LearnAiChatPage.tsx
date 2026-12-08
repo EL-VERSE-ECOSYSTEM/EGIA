@@ -79,7 +79,15 @@ export function LearnAiChatPage() {
       const response = await fetch('/api/learn-ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: nextMessages }),
+        body: JSON.stringify({
+          messages: nextMessages,
+          appContext: typeof window === 'undefined' ? undefined : {
+            page: window.location.pathname.slice(0, 120),
+            viewport: window.innerWidth < 640 ? 'small' : window.innerWidth < 1024 ? 'medium' : 'large',
+            input: window.matchMedia('(pointer: coarse)').matches ? 'touch' : 'keyboard-or-pointer',
+            locale: navigator.language.slice(0, 24),
+          },
+        }),
       })
       const result = await response.json()
       if (!response.ok) {
@@ -143,7 +151,7 @@ export function LearnAiChatPage() {
             </span>
             <div className="min-w-0">
               <h2 className="font-bold text-slate-900">Learn AI</h2>
-              <p className="text-xs text-slate-500">Answers tailored to your role and school</p>
+              <p className="text-xs text-slate-500">Answers tailored to your role, school, and current screen</p>
             </div>
           </div>
           <button type="button" onClick={resetChat} disabled={messages.length === 0 || isSending} className="inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700">

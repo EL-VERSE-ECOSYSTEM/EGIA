@@ -70,6 +70,17 @@ async function syncSchoolRegistrationLedger(
   })
 }
 
+async function activateInitialSchoolSubscription(schoolId: string) {
+  const paidAt = new Date()
+  const registrationDueDate = new Date(paidAt.getTime() + 60 * 24 * 60 * 60 * 1000)
+  await db.update(school).set({
+    paymentStatus: 'PAID',
+    registrationPaidAt: paidAt,
+    registrationDueDate,
+    updatedAt: paidAt,
+  }).where(and(eq(school.id, schoolId), eq(school.paymentStatus, 'PENDING')))
+}
+
 export async function createStudentPaymentRecord(params: {
   studentId: string
   parentId?: string | null
@@ -414,7 +425,7 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
       })
     }
     if (schoolRec) {
-      await db.update(school).set({ paymentStatus: 'PAID', updatedAt: new Date() }).where(eq(school.id, schoolRec.id))
+      await activateInitialSchoolSubscription(schoolRec.id)
       await db.update(schoolRegistrationApplication).set({ paymentStatus: 'SUCCESS', updatedAt: new Date() }).where(eq(schoolRegistrationApplication.schoolId, schoolRec.id))
     }
     const registrationSchoolId = schoolRec?.id || appRec?.schoolId
@@ -482,6 +493,10 @@ export async function completeSchoolRenewalTransaction(reference: string) {
       return { success: false as const, error: 'No verified school renewal transaction was found.' }
     }
 
+    // Serialize renewals for the same billing window so parallel webhook and
+    // browser-confirmation requests cannot charge the same period twice.
+    await tx.execute(sql`SELECT id FROM public.school WHERE id = ${schoolId} FOR UPDATE`)
+
     const existingLedger = await tx.query.transactionLedger.findFirst({
       where: eq(transactionLedger.reference, reference),
     })
@@ -504,7 +519,13 @@ export async function completeSchoolRenewalTransaction(reference: string) {
     const now = new Date()
     const previousDueDate = schoolRecord.registrationDueDate
       ? new Date(schoolRecord.registrationDueDate).getTime()
-      : 0
+      : (schoolRecord.registrationPaidAt || schoolRecord.createdAt).getTime() + 60 * 24 * 60 * 60 * 1000
+    const renewalDueAt = typeof metadata.renewalDueAt === 'string' ? Date.parse(metadata.renewalDueAt) : previousDueDate
+    const legacyTransactionIsForCurrentPeriod = typeof metadata.renewalDueAt !== 'string' && transactionRecord.createdAt.getTime() >= previousDueDate
+    if (!Number.isFinite(renewalDueAt) || renewalDueAt !== previousDueDate || now.getTime() < previousDueDate ||
+      (typeof metadata.renewalDueAt !== 'string' && !legacyTransactionIsForCurrentPeriod)) {
+      return { success: false as const, error: 'This renewal payment is no longer due for the current billing period.' }
+    }
     const nextDueDate = new Date(Math.max(now.getTime(), previousDueDate) + 60 * 24 * 60 * 60 * 1000)
 
     const [ledgerEntry] = await tx.insert(transactionLedger).values({
@@ -841,7 +862,7 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
             .where(and(eq(schoolRegistrationApplication.id, appRecord.id), eq(schoolRegistrationApplication.paymentStatus, 'PENDING')))
         }
         if (schRecord) {
-          await db.update(school).set({ paymentStatus: 'PAID', updatedAt: new Date() }).where(and(eq(school.id, schRecord.id), eq(school.paymentStatus, 'PENDING')))
+          await activateInitialSchoolSubscription(schRecord.id)
         }
         const registrationSchoolId = schRecord?.id || appRecord?.schoolId
         if (registrationSchoolId) {

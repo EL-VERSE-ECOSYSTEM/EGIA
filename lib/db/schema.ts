@@ -419,6 +419,7 @@ export const cbtSessions = pgTable('cbt_sessions', {
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   endedAt: timestamp('ended_at', { withTimezone: true }),
   warningCount: integer('warning_count').default(0),
+  proctorLogs: jsonb('proctor_logs').notNull().default([]),
 }, (t) => [
   foreignKey({ columns: [t.assessmentId], foreignColumns: [assessment.id] }).onDelete('cascade'),
   foreignKey({ columns: [t.studentId], foreignColumns: [student.id] }).onDelete('cascade'),

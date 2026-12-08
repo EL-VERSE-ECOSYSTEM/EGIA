@@ -2,7 +2,7 @@
 
 import { db } from '@/lib/db'
 import { school, schoolRegistrationApplication, transactions, transactionLedger, user as userTable, schoolAdminRoles } from '@/lib/db/schema'
-import { eq, and, inArray } from 'drizzle-orm'
+import { eq, and, inArray, sql } from 'drizzle-orm'
 import { randomUUID } from 'crypto'
 import { randomInt } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
@@ -642,6 +642,30 @@ export async function getSchoolByCodeAction(code: string) {
 
 export async function getSchoolRegistrationRenewalStatusAction(schoolId: string) {
   try {
+    if (typeof schoolId !== 'string' || !schoolId || schoolId.length > 80) throw new Error('A valid school is required.')
+    const session = await auth.getSession()
+    if (!session?.user) throw new Error('Sign in to view school renewal status.')
+    const actor = session.user
+    const role = actor.role.toUpperCase()
+    if (!['ADMIN', 'SCHOOL_ADMIN', 'SUPER_ADMIN'].includes(role)) throw new Error('School administrator access is required.')
+    const [userRecord, adminRole] = await Promise.all([
+      db.query.user.findFirst({ where: eq(userTable.id, actor.id), columns: { schoolId: true } }),
+      db.query.schoolAdminRoles.findFirst({
+        where: and(eq(schoolAdminRoles.userId, actor.id), eq(schoolAdminRoles.isActive, true)),
+        columns: { schoolId: true, level: true },
+      }),
+    ])
+    if (userRecord?.schoolId && adminRole?.schoolId && userRecord.schoolId !== adminRole.schoolId) {
+      throw new Error('Your school assignment could not be verified.')
+    }
+    const actorSchoolId = adminRole?.schoolId || userRecord?.schoolId
+    const adminLevel = actor.adminLevel || adminRole?.level
+    if (role === 'SCHOOL_ADMIN' && !canSchoolAdminAccess(adminLevel, 'read', 'school_settings')) {
+      throw new Error('Your administrator role cannot view school renewal details.')
+    }
+    if (role !== 'SUPER_ADMIN' && role !== 'ADMIN' && actorSchoolId !== schoolId) {
+      throw new Error('You can only view your own school renewal status.')
+    }
     const sch = await db.query.school.findFirst({
       where: eq(school.id, schoolId)
     })
@@ -664,7 +688,7 @@ export async function getSchoolRegistrationRenewalStatusAction(schoolId: string)
 
     return {
       success: true,
-      school: sch,
+      school: { id: sch.id, name: sch.name, paymentStatus: sch.paymentStatus },
       daysRemaining,
       isLockedOut,
       isWarningPeriod,
@@ -678,13 +702,30 @@ export async function getSchoolRegistrationRenewalStatusAction(schoolId: string)
 
 export async function initializeSchoolRenewalPaymentAction(schoolId: string) {
   try {
+    if (typeof schoolId !== 'string' || !schoolId || schoolId.length > 80) throw new Error('A valid school is required.')
     const session = await auth.getSession()
     if (!session?.user) throw new Error('Sign in before starting a school renewal payment.')
     const actor = session.user
-    const canManageRenewal = actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' ||
-      (actor.role === 'SCHOOL_ADMIN' && canSchoolAdminAccess(actor.adminLevel, 'update', 'school_settings'))
+    const role = actor.role.toUpperCase()
+    const canManageRenewal = role === 'SUPER_ADMIN' || role === 'ADMIN' ||
+      (role === 'SCHOOL_ADMIN' && canSchoolAdminAccess(actor.adminLevel, 'update', 'school_settings'))
     if (!canManageRenewal) throw new Error('School administrator access is required.')
-    if (actor.role !== 'SUPER_ADMIN' && actor.schoolId !== schoolId) {
+    const [userRecord, adminRole] = await Promise.all([
+      db.query.user.findFirst({ where: eq(userTable.id, actor.id), columns: { schoolId: true } }),
+      db.query.schoolAdminRoles.findFirst({
+        where: and(eq(schoolAdminRoles.userId, actor.id), eq(schoolAdminRoles.isActive, true)),
+        columns: { schoolId: true, level: true },
+      }),
+    ])
+    if (userRecord?.schoolId && adminRole?.schoolId && userRecord.schoolId !== adminRole.schoolId) {
+      throw new Error('Your school assignment could not be verified.')
+    }
+    const actorSchoolId = adminRole?.schoolId || userRecord?.schoolId
+    const adminLevel = actor.adminLevel || adminRole?.level
+    if (role === 'SCHOOL_ADMIN' && !canSchoolAdminAccess(adminLevel, 'update', 'school_settings')) {
+      throw new Error('Your administrator role cannot renew the school subscription.')
+    }
+    if (role !== 'SUPER_ADMIN' && role !== 'ADMIN' && actorSchoolId !== schoolId) {
       throw new Error('You can only renew your own school subscription.')
     }
 
@@ -694,12 +735,39 @@ export async function initializeSchoolRenewalPaymentAction(schoolId: string) {
 
     if (!sch) throw new Error('School not found.')
 
+    if (sch.paymentStatus.toUpperCase() !== 'PAID') throw new Error('Complete the initial school registration payment first.')
+    const currentDueAt = sch.registrationDueDate || new Date((sch.registrationPaidAt || sch.createdAt).getTime() + 60 * 24 * 60 * 60 * 1000)
+    if (currentDueAt.getTime() > Date.now()) throw new Error('The school subscription is not due for renewal yet.')
+    const rate = rateLimit(`school-renewal:${actor.id}`, 5, 15 * 60)
+    if (!rate.allowed) throw new Error('Too many renewal attempts. Please wait and try again.')
+
+    const existingRenewal = await db.query.transactions.findFirst({
+      where: and(
+        sql`${transactions.metadata}->>'paymentType' = 'SCHOOL_REGISTRATION_RENEWAL'`,
+        sql`${transactions.metadata}->>'schoolId' = ${schoolId}`,
+        sql`${transactions.metadata}->>'renewalDueAt' = ${currentDueAt.toISOString()}`,
+        inArray(transactions.status, ['pending', 'success']),
+      ),
+    })
+    if (existingRenewal?.status === 'pending') {
+      if (existingRenewal.checkoutUrl) {
+        return { success: true, checkoutUrl: existingRenewal.checkoutUrl, reference: existingRenewal.reference }
+      }
+      throw new Error('A renewal payment is already being processed. Verify its status before trying again.')
+    }
+    if (existingRenewal?.status === 'success') {
+      const completed = await completeSchoolRenewalTransaction(existingRenewal.reference)
+      if (completed.success) throw new Error('This renewal payment has already been confirmed. Reload the page to continue.')
+      throw new Error('A renewal payment is being reconciled. Contact support before paying again.')
+    }
+
     const paymentReference = `SCH-RNW-${randomUUID().replaceAll('-', '').toUpperCase()}`
     const description = `Bi-monthly School Registration Renewal for ${sch.name}`
     const metadata = {
       schoolId: sch.id,
       schoolCode: sch.code,
       paymentType: 'SCHOOL_REGISTRATION_RENEWAL',
+      renewalDueAt: currentDueAt.toISOString(),
     }
 
     await db.insert(transactions).values({
@@ -761,9 +829,20 @@ export async function confirmSchoolRenewalPaymentAction(paymentReference: string
       return { success: false, error: 'No matching school renewal payment was found.' }
     }
     const actor = session.user
-    const canManageRenewal = actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN' ||
-      (actor.role === 'SCHOOL_ADMIN' && canSchoolAdminAccess(actor.adminLevel, 'update', 'school_settings'))
-    if (!canManageRenewal || (actor.role !== 'SUPER_ADMIN' && actor.schoolId !== schoolId)) {
+    const role = actor.role.toUpperCase()
+    const canManageRenewal = role === 'SUPER_ADMIN' || role === 'ADMIN' ||
+      (role === 'SCHOOL_ADMIN' && canSchoolAdminAccess(actor.adminLevel, 'update', 'school_settings'))
+    const [userRecord, adminRole] = await Promise.all([
+      db.query.user.findFirst({ where: eq(userTable.id, actor.id), columns: { schoolId: true } }),
+      db.query.schoolAdminRoles.findFirst({
+        where: and(eq(schoolAdminRoles.userId, actor.id), eq(schoolAdminRoles.isActive, true)),
+        columns: { schoolId: true, level: true },
+      }),
+    ])
+    const actorSchoolId = adminRole?.schoolId || userRecord?.schoolId
+    const adminLevel = actor.adminLevel || adminRole?.level
+    if ((role === 'SCHOOL_ADMIN' && !canSchoolAdminAccess(adminLevel, 'update', 'school_settings')) ||
+      !canManageRenewal || (role !== 'SUPER_ADMIN' && role !== 'ADMIN' && actorSchoolId !== schoolId)) {
       return { success: false, error: 'You cannot confirm this school renewal payment.' }
     }
 

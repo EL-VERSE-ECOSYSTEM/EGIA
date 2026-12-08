@@ -2,12 +2,15 @@
 
 import { FormEvent, useCallback, useEffect, useState } from 'react'
 import { ArrowDownToLine, Loader2, LockKeyhole, ShieldAlert, Wallet } from 'lucide-react'
+import { createClient } from '@/lib/supabase/client'
 
 type WalletData = {
   role: 'TEACHER' | 'SCHOOL_ADMIN' | 'PARENT' | 'STUDENT'
   balance: string
   heldBalance: string
   currency: string
+  walletId: string
+  studentId?: string | null
   isWalletLocked: boolean
   pinLockedUntil: string | null
   hasPin: boolean
@@ -26,6 +29,7 @@ type WalletData = {
 
 type Bank = { name: string; code: string }
 type FeeOption = { studentId: string; studentName: string; feeType: string; amount: string }
+type TransactionCategory = 'All' | 'Funding' | 'Withdrawals' | 'School fees' | 'Bills' | 'Rewards' | 'Other'
 
 async function postJson(url: string, body: Record<string, string | number>, idempotencyKey?: string) {
   const response = await fetch(url, {
@@ -61,6 +65,7 @@ export function WalletPanel() {
   const [bankCode, setBankCode] = useState('')
   const [accountNumber, setAccountNumber] = useState('')
   const [otpMode, setOtpMode] = useState<'unlock' | 'reset' | null>(null)
+  const [transactionCategory, setTransactionCategory] = useState<TransactionCategory>('All')
 
   const load = useCallback(async () => {
     setError('')
@@ -89,6 +94,19 @@ export function WalletPanel() {
   }, [])
 
   useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    if (!data?.walletId) return
+    const supabase = createClient()
+    let channel = supabase.channel(`wallet-live:${data.walletId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_account', filter: `id=eq.${data.walletId}` }, () => { void load() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_transaction', filter: `wallet_id=eq.${data.walletId}` }, () => { void load() })
+    if (data.studentId) {
+      channel = channel.on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_transaction', filter: `beneficiary_student_id=eq.${data.studentId}` }, () => { void load() })
+    }
+    channel.subscribe()
+    return () => { void supabase.removeChannel(channel) }
+  }, [data?.walletId, load])
 
   const submit = async (event: FormEvent<HTMLFormElement>, action: () => Promise<void>) => {
     event.preventDefault()
@@ -181,6 +199,9 @@ export function WalletPanel() {
 
   const minimumBalance = Number(amount || 0) + 30
   const canWithdraw = ['TEACHER', 'SCHOOL_ADMIN', 'STUDENT'].includes(data.role)
+  const visibleTransactions = data.transactions.filter((transaction) =>
+    transactionCategory === 'All' || getTransactionCategory(transaction.type) === transactionCategory,
+  )
 
   return (
     <section className="my-6 space-y-5 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-7" aria-label="Wallet">
@@ -295,12 +316,13 @@ export function WalletPanel() {
       </div>
 
       <div className="space-y-3">
-        <h2 className="font-bold text-slate-900 dark:text-white">Recent wallet transactions</h2>
-        {data.transactions.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">No wallet transactions yet.</p> : (
+        <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-bold text-slate-900 dark:text-white">Wallet transactions</h2><span className="text-xs text-slate-500">Updates live from your wallet</span></div>
+        <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Transaction categories">{(['All', 'Funding', 'Withdrawals', 'School fees', 'Bills', 'Rewards', 'Other'] as TransactionCategory[]).map((category) => <button key={category} type="button" aria-pressed={transactionCategory === category} onClick={() => setTransactionCategory(category)} className={`min-h-9 shrink-0 rounded-full border px-3 text-xs font-semibold ${transactionCategory === category ? 'border-indigo-700 bg-indigo-700 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'}`}>{category}</button>)}</div>
+        {visibleTransactions.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">{data.transactions.length === 0 ? 'No wallet transactions yet.' : `No ${transactionCategory.toLowerCase()} transactions yet.`}</p> : (
           <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-            {data.transactions.slice(0, 12).map((transaction) => (
+            {visibleTransactions.slice(0, 50).map((transaction) => (
               <div key={transaction.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
-                <div><p className="font-semibold text-slate-900 dark:text-slate-100">{transaction.type.replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{new Date(transaction.createdAt).toLocaleString()}</p></div>
+                <div><p className="font-semibold text-slate-900 dark:text-slate-100">{transaction.type.replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{new Date(transaction.createdAt).toLocaleString()} · {transaction.reference}</p></div>
                 <div className="text-right"><p className="font-bold text-slate-900 dark:text-slate-100">{formatNaira(transaction.amount)}</p><p className="text-xs text-slate-500">{transaction.status}</p></div>
               </div>
             ))}
@@ -309,4 +331,14 @@ export function WalletPanel() {
       </div>
     </section>
   )
+}
+
+function getTransactionCategory(type: string): Exclude<TransactionCategory, 'All'> {
+  const normalized = type.toUpperCase()
+  if (normalized.includes('FUND')) return 'Funding'
+  if (normalized.includes('WITHDRAW')) return 'Withdrawals'
+  if (normalized.includes('FEE') || normalized.includes('PAYMENT')) return 'School fees'
+  if (normalized.includes('BILL') || ['AIRTIME', 'DATA', 'ELECTRICITY', 'CABLE', 'TALKMORE', 'EXAM_PIN'].some((item) => normalized.includes(item))) return 'Bills'
+  if (normalized.includes('PRIZE') || normalized.includes('SCHOLARSHIP') || normalized.includes('REWARD')) return 'Rewards'
+  return 'Other'
 }

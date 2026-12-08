@@ -13,7 +13,7 @@ export async function GET(request: Request) {
     if (!BILL_SERVICES.includes(service as BillService)) {
       return NextResponse.json({ error: 'Choose a supported bill service.' }, { status: 400 })
     }
-    const data = await getBillCatalog(service as BillService, params.get('providerId') || undefined, params.get('boardId') || undefined)
+    const data = await getBillCatalog(service as BillService, params.get('providerId') || undefined, params.get('boardId') || undefined, params.get('networkId') || undefined)
     return NextResponse.json({ data }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

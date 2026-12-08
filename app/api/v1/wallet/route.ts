@@ -91,6 +91,8 @@ export async function GET() {
 
     return NextResponse.json({
       role: context.role,
+      walletId: wallet.id,
+      studentId: studentProfile?.id || null,
       balance: wallet.balance,
       heldBalance: wallet.heldBalance,
       currency: wallet.currency,

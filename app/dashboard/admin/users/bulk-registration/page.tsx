@@ -22,6 +22,7 @@ type RegistrationResult = {
   admissionNumbers: string[]; staffCodes: string[]; studentCount: number; teacherCount: number
   parentCount: number; adminCount: number; totalAmount: number; emailDeliveryFailures: string[]
 }
+type StudentCharge = { name: string }
 type FieldConfig = { name: string; label: string; kind?: 'select' | 'date' | 'textarea' | 'list' | 'checkbox'; required?: boolean; options?: string[]; placeholder?: string }
 
 const { useUploadThing } = generateReactHelpers<OurFileRouter>()
@@ -96,6 +97,8 @@ export default function BulkRegistrationPage() {
   const [loading, setLoading] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [result, setResult] = useState<RegistrationResult | null>(null)
+  const [checkout, setCheckout] = useState<string | null>(null)
+  const [checkoutStudents, setCheckoutStudents] = useState<StudentCharge[]>([])
   const totalRecords = useMemo(() => Object.values(records).reduce((sum, items) => sum + items.length, 0), [records])
   const config = ROLE_CONFIG[activeRole]
 
@@ -129,20 +132,23 @@ export default function BulkRegistrationPage() {
 
   const startRegistration = async () => {
     if (loading || totalRecords === 0) return
-    setLoading(true); setResult(null)
+    setLoading(true); setResult(null); setCheckout(null); setCheckoutStudents([])
     try {
+      const studentsForPayment = records.students.map((record) => ({ name: displayName(record) }))
       const response = await registerSchoolMembersInBulk(records)
       setResult(response); setRecords(emptyRecords()); setDraft({ type: 'FULL_TIME', isAlsoParent: false })
-      if (response.checkoutUrl) window.location.assign(response.checkoutUrl)
-      else if (response.paymentInitializationFailed) toast.error('Accounts are ready, but student checkout could not start. Retry payment below.')
-      else toast.success('School accounts registered.')
+      setCheckoutStudents(studentsForPayment)
+      setCheckout(response.checkoutUrl)
+      if (response.paymentInitializationFailed) toast.error('Accounts are prepared, but checkout could not start. Retry below.')
+      else if (response.studentCount === 0) toast.success('School accounts registered.')
+      else toast.success('Student registration batch prepared. Complete payment to activate student accounts.')
     } catch (error) { toast.error(error instanceof Error ? error.message : 'Registration could not be completed.') }
     finally { setLoading(false) }
   }
   const retryPayment = async () => {
     if (!result?.batchId) return
     setRetrying(true)
-    try { const response = await retrySchoolRegistrationBatchPaymentAction(result.batchId); window.location.assign(response.checkoutUrl) }
+    try { const response = await retrySchoolRegistrationBatchPaymentAction(result.batchId); setCheckout(response.checkoutUrl) }
     catch (error) { toast.error(error instanceof Error ? error.message : 'Payment could not be started.') }
     finally { setRetrying(false) }
   }
@@ -181,7 +187,8 @@ export default function BulkRegistrationPage() {
         <p className="px-2 pb-1 pt-3 text-center text-[11px] leading-4 text-slate-500">All people are submitted together. Review the list before registering.</p></CardContent></Card>
     </div>
 
-    {result && <Card className="rounded-2xl border-emerald-200 bg-emerald-50/60"><CardContent className="space-y-3 p-5"><h2 className="font-semibold text-emerald-950">Registration complete</h2><p className="text-sm text-emerald-900">{result.studentCount} students, {result.teacherCount} teachers, {result.parentCount} parents, and {result.adminCount} administrators created.</p>{result.emailDeliveryFailures.length > 0 && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">Welcome emails failed for: {result.emailDeliveryFailures.join(', ')}. These users need a password reset before signing in.</p>}{result.admissionNumbers.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Admission numbers:</strong> {result.admissionNumbers.join(', ')}</p>}{result.staffCodes.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Staff IDs:</strong> {result.staffCodes.join(', ')}</p>}{result.totalAmount > 0 && <p className="text-sm text-slate-700"><strong>Registration total:</strong> ₦{result.totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>}{result.paymentInitializationFailed && result.batchId && <Button onClick={retryPayment} disabled={retrying}>{retrying ? <><LoaderCircle className="mr-2 size-4 animate-spin" />Starting checkout</> : 'Retry student payment'}</Button>}</CardContent></Card>}
+    {result && result.studentCount > 0 && <Card className="rounded-3xl border-indigo-200 bg-indigo-50/50"><CardContent className="space-y-4 p-5 sm:p-7"><div><p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">Payment required to activate students</p><h2 className="mt-1 text-xl font-semibold text-slate-900">Review student registration charges</h2><p className="mt-1 text-sm text-slate-600">Student accounts remain pending until Paystack confirms this payment.</p></div><div className="overflow-hidden rounded-2xl border border-slate-200 bg-white"><div className="grid grid-cols-[1fr_auto_auto] gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-500"><span>Student / pupil</span><span className="text-right">Base + fee</span><span className="text-right">Total</span></div>{checkoutStudents.map((person, index) => <div key={`${person.name}-${index}`} className="grid grid-cols-[1fr_auto_auto] items-center gap-3 border-b border-slate-100 px-4 py-3 text-sm last:border-0"><span className="truncate font-medium text-slate-800">{person.name}</span><span className="text-right text-xs text-slate-500">₦2,000 + ₦161.25</span><span className="text-right font-semibold tabular-nums text-slate-900">₦2,161.25</span></div>)}<div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-4"><span className="font-semibold text-slate-800">Total due for {result.studentCount} student{result.studentCount === 1 ? '' : 's'}</span><span className="text-lg font-bold tabular-nums text-indigo-900">₦{result.totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</span></div></div>{checkout ? <Button type="button" onClick={() => window.location.assign(checkout)} className="min-h-12 w-full gap-2 bg-[#172f63] text-white hover:bg-[#203e7d]">Pay ₦{result.totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })} with Paystack</Button> : result.paymentInitializationFailed && result.batchId ? <Button onClick={retryPayment} disabled={retrying} className="min-h-12 w-full">{retrying ? <><LoaderCircle className="mr-2 size-4 animate-spin" />Preparing checkout</> : 'Retry secure checkout'}</Button> : null}</CardContent></Card>}
+    {result && <Card className="rounded-2xl border-emerald-200 bg-emerald-50/60"><CardContent className="space-y-3 p-5"><h2 className="font-semibold text-emerald-950">{result.studentCount > 0 ? 'Batch created — student payment pending' : 'Registration complete'}</h2><p className="text-sm text-emerald-900">{result.studentCount} students, {result.teacherCount} teachers, {result.parentCount} parents, and {result.adminCount} administrators created.</p>{result.emailDeliveryFailures.length > 0 && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">Welcome emails failed for: {result.emailDeliveryFailures.join(', ')}. These users need a password reset before signing in.</p>}{result.admissionNumbers.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Admission numbers:</strong> {result.admissionNumbers.join(', ')}</p>}{result.staffCodes.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Staff IDs:</strong> {result.staffCodes.join(', ')}</p>}{result.studentCount > 0 && <p className="text-sm font-medium text-amber-800">Student registration is finalized only after Paystack confirms payment.</p>}</CardContent></Card>}
     <footer className="border-t border-slate-200 pt-5 text-xs leading-5 text-slate-500">{totalRecords === 0 ? 'Add at least one person to prepare a registration batch.' : `${totalRecords} ${totalRecords === 1 ? 'person' : 'people'} will be validated and registered together.`}</footer>
   </main></DashboardLayout>
 }

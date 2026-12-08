@@ -18,9 +18,12 @@ export const billPurchaseSchema = z.discriminatedUnion('service', [
     meterNumber: z.string().trim().min(5).max(32).regex(/^[A-Za-z0-9-]+$/),
     meterType: z.enum(['PREPAID', 'POSTPAID']),
     amount: z.number().int().min(500).max(1_000_000),
+    phone: z.string().trim().regex(/^\+?[0-9]{10,15}$/),
+    customerName: z.string().trim().min(2).max(120),
+    customerAddress: z.string().trim().min(3).max(250),
   }).strict(),
-  z.object({ service: z.literal('CABLE'), providerId: z.string().trim().min(1).max(64), packageId: z.string().trim().min(1).max(64), smartcardNumber: z.string().trim().min(5).max(32).regex(/^[A-Za-z0-9-]+$/) }).strict(),
-  z.object({ service: z.literal('TALKMORE'), networkId: z.string().trim().min(1).max(64), amount: z.number().int().min(50).max(500_000), ...commonPhone }).strict(),
+  z.object({ service: z.literal('CABLE'), providerId: z.string().trim().min(1).max(64), packageId: z.string().trim().min(1).max(64), smartcardNumber: z.string().trim().min(5).max(32).regex(/^[A-Za-z0-9-]+$/), customerName: z.string().trim().min(2).max(120) }).strict(),
+  z.object({ service: z.literal('TALKMORE'), networkId: z.string().trim().min(1).max(64), planId: z.string().trim().min(1).max(64), ...commonPhone }).strict(),
   z.object({ service: z.literal('EXAM_PIN'), boardId: z.string().trim().min(1).max(64), quantity: z.number().int().min(1).max(20) }).strict(),
 ])
 
@@ -33,24 +36,21 @@ export type ResolvedBill = {
   providerBody: Record<string, string | number>
 }
 
-export async function getBillCatalog(service: BillService, providerId?: string, boardId?: string) {
+export async function getBillCatalog(service: BillService, providerId?: string, boardId?: string, networkId?: string) {
   const path = service === 'DATA' ? '/api/plans'
     : service === 'AIRTIME' ? '/api/airtime?networks'
     : service === 'ELECTRICITY' ? '/api/electricity?providers'
-    : service === 'CABLE' ? providerId ? `/api/cable?provider_id=${encodeURIComponent(providerId)}` : '/api/cable?providers'
-    : service === 'TALKMORE' ? '/api/talkmore?networks'
+    : service === 'CABLE' ? providerId ? `/api/cable?packages&provider_id=${encodeURIComponent(providerId)}` : '/api/cable?providers'
+    : service === 'TALKMORE' ? networkId ? `/api/talkmore?plans&network_id=${encodeURIComponent(networkId)}` : '/api/talkmore?networks'
     : boardId ? `/api/exam_pin?board_id=${encodeURIComponent(boardId)}` : '/api/exam_pin?boards'
   return getProviderData(await directCouponRequest(path))
 }
 
 export async function verifyElectricityMeter(providerId: string, meterNumber: string, meterType: 'PREPAID' | 'POSTPAID') {
-  const params = new URLSearchParams({
-    verify: '',
-    provider_id: providerId,
-    meter_number: meterNumber,
-    meter_type: meterType.toLowerCase(),
+  const result = await directCouponRequest('/api/electricity?verify', {
+    method: 'POST',
+    body: { provider_id: providerId, meter_number: meterNumber, type: meterType.toLowerCase() },
   })
-  const result = await directCouponRequest(`/api/electricity?${params}`)
   if (!result.data) throw new Error('The meter could not be verified.')
   return result.data
 }
@@ -62,14 +62,31 @@ export async function resolveBill(input: BillPurchaseInput, idempotencyKey: stri
   let providerPath: string
   let providerBody: Record<string, string | number>
 
-  if (input.service === 'AIRTIME' || input.service === 'TALKMORE') {
+  if (input.service === 'AIRTIME') {
     const catalog = await getBillCatalog(input.service)
     if (!catalog.some((item) => matchesId(item, input.networkId))) throw new Error('Choose a valid network from the available options.')
     amount = input.amount
-    description = `${input.service} top-up`
+    description = 'AIRTIME top-up'
     recipientMasked = mask(input.phone)
-    providerPath = input.service === 'AIRTIME' ? '/api/airtime' : '/api/talkmore'
+    providerPath = '/api/airtime'
     providerBody = { network_id: input.networkId, phone: input.phone, amount: input.amount }
+  } else if (input.service === 'TALKMORE') {
+    const networks = await getBillCatalog('TALKMORE')
+    if (!networks.some((item) => matchesId(item, input.networkId))) throw new Error('Choose a valid Talkmore network.')
+    const plans = await getBillCatalog('TALKMORE', undefined, undefined, input.networkId)
+    const plan = plans.find((item) => matchesId(item, input.planId))
+    if (!plan) throw new Error('Choose a valid Talkmore plan for this network.')
+    amount = numericField(plan, ['price', 'amount', 'amount_paid', 'cost'])
+    if (amount <= 0) throw new Error('The provider did not return a valid price for this Talkmore plan.')
+    description = String(plan.name || plan.plan_name || 'Talkmore plan').slice(0, 100)
+    recipientMasked = mask(input.phone)
+    const networkNumericId = Number(input.networkId)
+    const planNumericId = Number(input.planId)
+    if (!Number.isSafeInteger(networkNumericId) || networkNumericId < 1 || !Number.isSafeInteger(planNumericId) || planNumericId < 1) {
+      throw new Error('The selected Talkmore network or plan has an invalid provider ID.')
+    }
+    providerPath = '/api/talkmore'
+    providerBody = { network_id: networkNumericId, plan_id: planNumericId, phone: input.phone }
   } else if (input.service === 'DATA') {
     const plans = await getBillCatalog('DATA')
     const plan = plans.find((item) => matchesId(item, input.planId))
@@ -89,10 +106,13 @@ export async function resolveBill(input: BillPurchaseInput, idempotencyKey: stri
     recipientMasked = mask(input.meterNumber)
     providerPath = '/api/electricity'
     providerBody = {
-      provider_id: input.providerId,
+      provider_id: numericProviderId(input.providerId),
       meter_number: input.meterNumber,
-      meter_type: input.meterType.toLowerCase(),
+      type: input.meterType.toLowerCase(),
       amount: input.amount,
+      phone: input.phone,
+      customer_name: input.customerName,
+      customer_address: input.customerAddress,
     }
   } else if (input.service === 'CABLE') {
     const packages = await getBillCatalog('CABLE', input.providerId)
@@ -104,9 +124,9 @@ export async function resolveBill(input: BillPurchaseInput, idempotencyKey: stri
     recipientMasked = mask(input.smartcardNumber)
     providerPath = '/api/cable'
     providerBody = {
-      provider_id: input.providerId,
-      smartcard_number: input.smartcardNumber,
-      package_id: input.packageId,
+      package_id: numericProviderId(input.packageId),
+      smart_card: input.smartcardNumber,
+      customer_name: input.customerName,
     }
   } else {
     const boards = await getBillCatalog('EXAM_PIN')
@@ -119,7 +139,7 @@ export async function resolveBill(input: BillPurchaseInput, idempotencyKey: stri
     amount = price * input.quantity
     description = `${String(board.name || board.board_name || 'Exam PIN').slice(0, 80)} x ${input.quantity}`
     providerPath = '/api/exam_pin'
-    providerBody = { board_id: input.boardId, quantity: input.quantity }
+    providerBody = { board_id: numericProviderId(input.boardId), quantity: input.quantity }
   }
 
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) {
@@ -143,4 +163,10 @@ function numericField(item: Record<string, unknown>, keys: string[]) {
 
 function mask(value: string) {
   return `${'*'.repeat(Math.max(0, value.length - 4))}${value.slice(-4)}`
+}
+
+function numericProviderId(value: string) {
+  const numeric = Number(value)
+  if (!Number.isSafeInteger(numeric) || numeric < 1) throw new Error('The selected provider returned an invalid ID.')
+  return numeric
 }

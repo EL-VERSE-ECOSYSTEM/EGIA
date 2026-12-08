@@ -7,6 +7,7 @@ const querySchema = z.object({
   service: z.enum(['DATA', 'AIRTIME', 'ELECTRICITY', 'CABLE', 'TALKMORE', 'EXAM_PIN']),
   providerId: z.string().trim().max(64).optional(),
   boardId: z.string().trim().max(64).optional(),
+  networkId: z.string().trim().max(64).optional(),
 })
 
 export async function GET(request: Request) {
@@ -17,12 +18,12 @@ export async function GET(request: Request) {
     const actor = await getWalletContext()
     if (actor.role !== 'SUPER_ADMIN') return NextResponse.json({ error: 'Super Admin access is required.' }, { status: 403 })
 
-    const { service, providerId, boardId } = parsed.data
+    const { service, providerId, boardId, networkId } = parsed.data
     const path = service === 'DATA' ? '/api/plans'
       : service === 'AIRTIME' ? '/api/airtime?networks'
       : service === 'ELECTRICITY' ? '/api/electricity?providers'
-      : service === 'CABLE' ? providerId ? `/api/cable?provider_id=${encodeURIComponent(providerId)}` : '/api/cable?providers'
-      : service === 'TALKMORE' ? '/api/talkmore?networks'
+      : service === 'CABLE' ? providerId ? `/api/cable?packages&provider_id=${encodeURIComponent(providerId)}` : '/api/cable?providers'
+      : service === 'TALKMORE' ? networkId ? `/api/talkmore?plans&network_id=${encodeURIComponent(networkId)}` : '/api/talkmore?networks'
       : boardId ? `/api/exam_pin?board_id=${encodeURIComponent(boardId)}` : '/api/exam_pin?boards'
 
     const result = await directCouponRequest(path)

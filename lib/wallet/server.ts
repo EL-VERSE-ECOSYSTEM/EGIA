@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { and, eq } from 'drizzle-orm'
 import { auth } from '@/lib/auth'
 import { isSuperAdminEmail, isSuperAdminUser } from '@/lib/auth/super-admin'
+import { getSchoolSubscriptionState } from '@/lib/auth/school-subscription'
 import { db } from '@/lib/db'
 import { school, student, teacher, user, walletAccount } from '@/lib/db/schema'
 
@@ -47,6 +48,12 @@ export async function getWalletContext() {
   // All other roles require a school identity.
   if (normalizedRole !== 'SUPER_ADMIN' && !schoolId) {
     throw new Error('Your school identity is not available.')
+  }
+  if (normalizedRole !== 'SUPER_ADMIN') {
+    const subscription = await getSchoolSubscriptionState(session.user.id)
+    if (subscription?.locked) {
+      throw new Error('School account is locked because its subscription is unpaid or overdue. Contact the Primary Administrator.')
+    }
   }
 
   return {

@@ -23,6 +23,12 @@ type PurchaseRecord = {
 }
 type BillRole = 'super-admin' | 'teacher' | 'admin' | 'parent'
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
 const serviceNames: Record<Service, string> = {
   AIRTIME: 'Airtime',
   DATA: 'Mobile data',
@@ -46,6 +52,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   const [meterNumber, setMeterNumber] = useState('')
   const [meterType, setMeterType] = useState<'PREPAID' | 'POSTPAID'>('PREPAID')
   const [smartcardNumber, setSmartcardNumber] = useState('')
+  const [customerName, setCustomerName] = useState('')
+  const [customerAddress, setCustomerAddress] = useState('')
   const [quantity, setQuantity] = useState('1')
   const [verifiedMeter, setVerifiedMeter] = useState<unknown>(null)
   const [loadingCatalog, setLoadingCatalog] = useState(false)
@@ -54,9 +62,11 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   const [result, setResult] = useState<unknown>(null)
   const [history, setHistory] = useState<PurchaseRecord[]>([])
   const [loadingHistory, setLoadingHistory] = useState(true)
-  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK' | 'PROVIDER_BALANCE'>('PROVIDER_BALANCE')
+  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK' | 'PROVIDER_BALANCE'>(() => isSuperAdmin ? 'PROVIDER_BALANCE' : 'WALLET')
   const [walletPin, setWalletPin] = useState('')
   const [walletBalance, setWalletBalance] = useState<string | null>(null)
+  const [providerBalance, setProviderBalance] = useState<number | null>(null)
+  const [providerBalanceError, setProviderBalanceError] = useState('')
   const checkingPayments = useRef(false)
 
   const requestCatalog = useCallback(async (targetService: Service, extra?: Record<string, string>) => {
@@ -74,6 +84,20 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
     if (!response.ok) throw new Error(body.error || 'Purchase history could not be loaded.')
     setHistory(Array.isArray(body.purchases) ? body.purchases as PurchaseRecord[] : [])
     if (typeof body.walletBalance === 'string') setWalletBalance(body.walletBalance)
+  }, [isSuperAdmin])
+
+  const loadProviderBalance = useCallback(async () => {
+    if (!isSuperAdmin) return
+    try {
+      const response = await fetch('/api/v1/admin/vtu/account', { cache: 'no-store' })
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.error || 'Provider balance could not be loaded.')
+      setProviderBalance(Number(body.walletBalance))
+      setProviderBalanceError('')
+    } catch (error) {
+      setProviderBalance(null)
+      setProviderBalanceError(error instanceof Error ? error.message : 'Provider balance could not be loaded.')
+    }
   }, [isSuperAdmin])
 
   useEffect(() => {
@@ -95,15 +119,18 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   }, [requestCatalog, service])
 
   useEffect(() => {
-    if (service !== 'CABLE' || !providerId) {
+    if (!['CABLE', 'TALKMORE'].includes(service) || !providerId) {
       setPackages([])
       return
     }
     let active = true
-    requestCatalog(service, { providerId }).then((catalog) => {
+    const catalogRequest = service === 'TALKMORE'
+      ? requestCatalog(service, { networkId: providerId })
+      : requestCatalog(service, { providerId })
+    catalogRequest.then((catalog) => {
       if (active) setPackages(catalog)
     }).catch((error: unknown) => {
-      if (active) toast.error(error instanceof Error ? error.message : 'Cable packages could not be loaded.')
+      if (active) toast.error(error instanceof Error ? error.message : 'Service plans could not be loaded.')
     })
     return () => { active = false }
   }, [providerId, requestCatalog, service])
@@ -128,6 +155,13 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       toast.error(error instanceof Error ? error.message : 'Purchase history could not be loaded.')
     }).finally(() => setLoadingHistory(false))
   }, [loadHistory])
+
+  useEffect(() => {
+    void loadProviderBalance()
+    if (!isSuperAdmin) return
+    const timer = window.setInterval(() => { void loadProviderBalance() }, 30_000)
+    return () => window.clearInterval(timer)
+  }, [isSuperAdmin, loadProviderBalance])
 
   useEffect(() => {
     const callbackParams = new URLSearchParams(window.location.search)
@@ -193,7 +227,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
 
   const amountPreview = useMemo(() => {
     if (service === 'DATA') return itemPrice(items.find((item) => itemId(item) === selectionId))
-    if (service === 'CABLE') return itemPrice(packages.find((item) => itemId(item) === selectionId))
+    if (service === 'CABLE' || service === 'TALKMORE') return itemPrice(packages.find((item) => itemId(item) === selectionId))
     if (service === 'EXAM_PIN') return itemPrice(packages[0]) * Number(quantity || 0)
     return Number(amount)
   }, [amount, items, packages, quantity, selectionId, service])
@@ -214,6 +248,9 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       const body = await response.json()
       if (!response.ok) throw new Error(body.error || 'The meter could not be verified.')
       setVerifiedMeter(body.data ?? {})
+      const details = asRecord(body.data)
+      setCustomerName(String(details?.customer_name ?? details?.name ?? ''))
+      setCustomerAddress(String(details?.customer_address ?? details?.address ?? ''))
       toast.success('Meter verified. Confirm the customer details before continuing.')
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'The meter could not be verified.')
@@ -238,6 +275,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       meterNumber,
       meterType,
       smartcardNumber,
+      customerName,
+      customerAddress,
       quantity,
       verifiedMeter,
     })
@@ -282,6 +321,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       setWalletPin('')
       toast.success('Bill purchase completed.')
       await loadHistory()
+      await loadProviderBalance()
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'The purchase could not be completed.')
       loadHistory().catch((historyError: unknown) => {
@@ -292,9 +332,9 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
     }
   }
 
-  const networkServices = service === 'AIRTIME' || service === 'TALKMORE'
-  const providerServices = service === 'ELECTRICITY' || service === 'CABLE'
-  const catalogForSelection = service === 'CABLE' ? packages : service === 'EXAM_PIN' ? packages : items
+  const networkServices = service === 'AIRTIME'
+  const providerServices = service === 'ELECTRICITY' || service === 'CABLE' || service === 'TALKMORE'
+  const catalogForSelection = service === 'CABLE' || service === 'TALKMORE' || service === 'EXAM_PIN' ? packages : items
   const selectedProduct = catalogForSelection.find((item) => itemId(item) === selectionId)
 
   return (
@@ -327,6 +367,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
               Open wallet
             </a>
           </section>
+          {isSuperAdmin && <section className="rounded-2xl border border-violet-200 bg-violet-50 p-4" aria-label="DirectCoupon provider balance"><p className="text-xs font-semibold text-violet-700">DirectCoupon provider balance</p><p className="mt-1 text-xl font-black text-violet-950">{providerBalance === null ? 'Unavailable' : `₦${providerBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`}</p>{providerBalanceError && <p className="mt-1 text-xs text-rose-700">{providerBalanceError}</p>}</section>}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {serviceLabels.map((option) => (
               <button
@@ -365,14 +406,19 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                 )}
 
                 {providerServices && (
-                  <Field label={service === 'CABLE' ? 'TV provider' : 'Electricity provider'}>
-                    <Select value={providerId} onChange={(value) => { setProviderId(value); setSelectionId('') }} options={items} placeholder="Choose a provider" />
+                  <Field label={service === 'CABLE' ? 'TV provider' : service === 'TALKMORE' ? 'Talkmore network' : 'Electricity provider'}>
+                    <Select value={providerId} onChange={(value) => { setProviderId(value); setSelectionId(''); setVerifiedMeter(null) }} options={items} placeholder={service === 'TALKMORE' ? 'Choose a network' : 'Choose a provider'} />
                   </Field>
                 )}
 
                 {service === 'CABLE' && providerId && (
-                  <Field label="Subscription package">
+                  <Field label="Cable package">
                     <Select value={selectionId} onChange={(value) => setSelectionId(value)} options={packages} placeholder="Choose a package" />
+                  </Field>
+                )}
+                {service === 'TALKMORE' && providerId && (
+                  <Field label="Talkmore plan">
+                    <Select value={selectionId} onChange={(value) => setSelectionId(value)} options={packages} placeholder="Choose a plan" />
                   </Field>
                 )}
 
@@ -388,13 +434,13 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                   </>
                 )}
 
-                {(networkServices || service === 'DATA') && (
+                {(networkServices || service === 'DATA' || service === 'TALKMORE') && (
                   <Field label="Phone number">
                     <input className={inputClass} inputMode="tel" autoComplete="tel" maxLength={16} value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="e.g. 08012345678" required />
                   </Field>
                 )}
 
-                {(service === 'AIRTIME' || service === 'TALKMORE' || service === 'ELECTRICITY') && (
+                {(service === 'AIRTIME' || service === 'ELECTRICITY') && (
                   <Field label="Amount (₦)">
                     <input className={inputClass} type="number" min={service === 'ELECTRICITY' ? 500 : 50} max={service === 'ELECTRICITY' ? 1_000_000 : 500_000} step="1" value={amount} onChange={(event) => setAmount(event.target.value)} required />
                   </Field>
@@ -416,13 +462,19 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                       Verify meter
                     </Button>
                     {verifiedMeter !== null && <SafeDetails value={verifiedMeter} />}
+                    {verifiedMeter !== null && <>
+                      <Field label="Customer name"><input className={inputClass} value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={120} required /></Field>
+                      <Field label="Customer address"><input className={inputClass} value={customerAddress} onChange={(event) => setCustomerAddress(event.target.value)} maxLength={250} required /></Field>
+                      <Field label="Contact phone"><input className={inputClass} inputMode="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} maxLength={16} required /></Field>
+                    </>}
                   </>
                 )}
 
                 {service === 'CABLE' && providerId && (
-                  <Field label="Smartcard number">
-                    <input className={inputClass} maxLength={32} value={smartcardNumber} onChange={(event) => setSmartcardNumber(event.target.value)} required />
-                  </Field>
+                  <>
+                    <Field label="Smart card number"><input className={inputClass} maxLength={32} value={smartcardNumber} onChange={(event) => setSmartcardNumber(event.target.value)} required /></Field>
+                    <Field label="Customer name"><input className={inputClass} value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={120} required /></Field>
+                  </>
                 )}
 
                 {selectedProduct && service !== 'EXAM_PIN' && amountPreview > 0 && (
@@ -435,7 +487,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                   <>
                     <fieldset className="space-y-3">
                       <legend className="text-sm font-semibold text-slate-800">Payment method</legend>
-                      <div className="grid gap-3 sm:grid-cols-3">
+                      <div className={`grid gap-3 ${isSuperAdmin ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
                         <PaymentChoice
                           selected={paymentMethod === 'WALLET'}
                           onClick={() => setPaymentMethod('WALLET')}
@@ -450,13 +502,13 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                           title="Paystack"
                           description="Pay securely online"
                         />
-                        <PaymentChoice
+                        {isSuperAdmin && <PaymentChoice
                           selected={paymentMethod === 'PROVIDER_BALANCE'}
                           onClick={() => setPaymentMethod('PROVIDER_BALANCE')}
                           icon={<Zap className="h-4 w-4" />}
                           title="Provider balance"
                           description="Use the configured platform balance"
-                        />
+                        />}
                       </div>
                     </fieldset>
                     {paymentMethod === 'WALLET' && (
@@ -475,7 +527,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
 
                 <Button
                   type="submit"
-                  disabled={purchasing || loadingCatalog || items.length === 0 || (service === 'ELECTRICITY' && verifiedMeter === null)}
+                  disabled={purchasing || loadingCatalog || items.length === 0 || (service === 'ELECTRICITY' && verifiedMeter === null) || (isSuperAdmin && paymentMethod === 'PROVIDER_BALANCE' && (providerBalance === null || providerBalance < amountPreview))}
                   className="h-12 w-full rounded-xl bg-violet-700 font-bold text-white hover:bg-violet-800"
                 >
                   {purchasing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Zap className="mr-2 h-4 w-4" />}
@@ -657,24 +709,31 @@ function buildPurchaseBody(input: {
   meterNumber: string
   meterType: 'PREPAID' | 'POSTPAID'
   smartcardNumber: string
+  customerName: string
+  customerAddress: string
   quantity: string
   verifiedMeter: unknown
 }) {
   const sum = Number(input.amount)
-  if (input.service === 'AIRTIME' || input.service === 'TALKMORE') {
+  if (input.service === 'AIRTIME') {
     return input.selectionId && input.phone && Number.isInteger(sum) ? { service: input.service, networkId: input.selectionId, phone: input.phone, amount: sum } : null
+  }
+  if (input.service === 'TALKMORE') {
+    return input.providerId && input.selectionId && input.phone
+      ? { service: input.service, networkId: input.providerId, planId: input.selectionId, phone: input.phone }
+      : null
   }
   if (input.service === 'DATA') {
     return input.selectionId && input.phone ? { service: input.service, planId: input.selectionId, phone: input.phone } : null
   }
   if (input.service === 'ELECTRICITY') {
-    return input.providerId && input.meterNumber && input.verifiedMeter !== null && Number.isInteger(sum)
-      ? { service: input.service, providerId: input.providerId, meterNumber: input.meterNumber, meterType: input.meterType, amount: sum }
+    return input.providerId && input.meterNumber && input.verifiedMeter !== null && input.phone && input.customerName.trim() && input.customerAddress.trim() && Number.isInteger(sum)
+      ? { service: input.service, providerId: input.providerId, meterNumber: input.meterNumber, meterType: input.meterType, amount: sum, phone: input.phone, customerName: input.customerName.trim(), customerAddress: input.customerAddress.trim() }
       : null
   }
   if (input.service === 'CABLE') {
-    return input.providerId && input.selectionId && input.smartcardNumber
-      ? { service: input.service, providerId: input.providerId, packageId: input.selectionId, smartcardNumber: input.smartcardNumber }
+    return input.providerId && input.selectionId && input.smartcardNumber && input.customerName.trim()
+      ? { service: input.service, providerId: input.providerId, packageId: input.selectionId, smartcardNumber: input.smartcardNumber, customerName: input.customerName.trim() }
       : null
   }
   const count = Number(input.quantity)
