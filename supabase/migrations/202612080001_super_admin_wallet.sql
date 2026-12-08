@@ -12,16 +12,56 @@ CREATE INDEX IF NOT EXISTS wallet_account_super_admin_idx
   ON public.wallet_account (user_id) WHERE account_type = 'USER' AND school_id IS NULL;
 
 -- RLS: Super Admin can read/write their own platform wallet
-CREATE POLICY IF NOT EXISTS wallet_account_super_admin_own
-  ON public.wallet_account
-  FOR ALL
-  TO authenticated
-  USING (account_type = 'USER' AND user_id = auth.uid())
-  WITH CHECK (account_type = 'USER' AND user_id = auth.uid());
+-- PostgreSQL does not support CREATE POLICY IF NOT EXISTS, so we guard with pg_policies.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'wallet_account'
+      AND policyname = 'wallet_account_super_admin_own'
+  ) THEN
+    CREATE POLICY wallet_account_super_admin_own
+      ON public.wallet_account
+      FOR ALL
+      TO authenticated
+      USING (account_type = 'USER' AND user_id = auth.uid()::text)
+      WITH CHECK (account_type = 'USER' AND user_id = auth.uid()::text);
+  END IF;
+END $$;
 
-CREATE POLICY IF NOT EXISTS wallet_transaction_super_admin_own
-  ON public.wallet_transaction
-  FOR ALL
-  TO authenticated
-  USING (user_id = auth.uid())
-  WITH CHECK (user_id = auth.uid());
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'wallet_transaction'
+      AND policyname = 'wallet_transaction_super_admin_own'
+  ) THEN
+    CREATE POLICY wallet_transaction_super_admin_own
+      ON public.wallet_transaction
+      FOR ALL
+      TO authenticated
+      USING (user_id = auth.uid()::text)
+      WITH CHECK (user_id = auth.uid()::text);
+  END IF;
+END $$;
+
+-- Realtime: publish wallet tables so super-admin dashboard reflects live balances & ledger.
+DO $$
+DECLARE
+  realtime_table text;
+BEGIN
+  foreach realtime_table in array array['wallet_account', 'wallet_transaction'] loop
+    if exists (
+      select 1 from information_schema.tables
+      where table_schema = 'public' and table_name = realtime_table
+    ) then
+      begin
+        execute format('alter publication supabase_realtime add table public.%I', realtime_table);
+      exception when duplicate_object then
+        null;
+      end;
+    end if;
+  end loop;
+END $$;
