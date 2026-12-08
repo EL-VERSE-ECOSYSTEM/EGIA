@@ -13,6 +13,9 @@ import { verifyOtp } from '@/lib/otp'
 import { canSchoolAdminAccess } from '@/lib/auth/school-admin-permissions'
 import { createClient as createSupabaseAdminClient } from '@supabase/supabase-js'
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
+import { headers } from 'next/headers'
+import { rateLimit } from '@/lib/rate-limit'
+import { isSafeUploadUrl, normalizeAdminLevel } from '@/lib/auth/portal-role-policy'
 import {
   initializePaystackPayment as serviceInitializePaystackPayment,
   verifyPaystackPayment as serviceVerifyPaystackPayment,
@@ -34,6 +37,30 @@ export interface SchoolRegistrationInput {
   proofOfAddressFileUrl?: string
   logoUrl?: string
   logoPath?: string
+}
+
+async function getRequestIp() {
+  try {
+    const headerStore = await headers()
+    return headerStore.get('x-forwarded-for')?.split(',')[0]?.trim()
+      || headerStore.get('x-real-ip')?.trim()
+      || 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+function allowedUploadHosts() {
+  const hosts: string[] = []
+  for (const value of [process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_URL]) {
+    if (!value) continue
+    try {
+      hosts.push(new URL(value).hostname)
+    } catch {
+      // Ignore malformed configuration; URL validation will fail closed.
+    }
+  }
+  return hosts
 }
 
 export async function generateSchoolCode(schoolName: string): Promise<string> {
@@ -64,6 +91,22 @@ export async function registerSchoolAction(input: SchoolRegistrationInput) {
     }
     if (input.confirmPassword !== input.password) {
       return { success: false, error: 'Password and confirm password must match.' }
+    }
+
+    const ip = await getRequestIp()
+    const ipLimit = rateLimit(`school-register:ip:${ip}`, 5, 60 * 60)
+    const emailLimit = rateLimit(`school-register:email:${email}`, 3, 60 * 60)
+    if (!ipLimit.allowed || !emailLimit.allowed) {
+      return { success: false, error: 'Too many registration attempts. Please wait and try again later.' }
+    }
+
+    const adminLevel = normalizeAdminLevel(input.adminLevel)
+    const uploadHosts = allowedUploadHosts()
+    if (input.proofOfAddressFileUrl && !isSafeUploadUrl(input.proofOfAddressFileUrl, uploadHosts)) {
+      return { success: false, error: 'The proof of address document URL is invalid.' }
+    }
+    if (input.logoUrl && !isSafeUploadUrl(input.logoUrl, uploadHosts)) {
+      return { success: false, error: 'The school logo URL is invalid.' }
     }
 
     const secretKey = getSupabaseSecretKey()
@@ -124,7 +167,7 @@ export async function registerSchoolAction(input: SchoolRegistrationInput) {
       documentVerificationStatus: input.proofOfAddressFileUrl ? 'PENDING' : 'PENDING',
       paymentStatus: 'PENDING',
       approvalStatus: 'PENDING_REVIEW',
-      adminLevel: input.adminLevel || 'PRIMARY_ADMIN',
+      adminLevel,
       registeredClasses: input.registeredClasses,
       allowParents: input.allowParents,
       paymentReference: paymentReference,
@@ -137,7 +180,7 @@ export async function registerSchoolAction(input: SchoolRegistrationInput) {
       email: adminEmail,
       name: input.adminName,
       schoolId,
-      adminLevel: input.adminLevel || 'PRIMARY_ADMIN',
+      adminLevel,
       updatedAt: new Date(),
     })
 
@@ -373,9 +416,25 @@ export async function uploadSchoolApplicationDocumentAction(input: {
   proofOfAddressFileUrl: string
 }) {
   try {
+    if (!input.applicationId) {
+      return { success: false, error: 'Application ID is required.' }
+    }
+    const ip = await getRequestIp()
+    const limit = rateLimit(`school-doc:${ip}:${input.applicationId}`, 5, 15 * 60)
+    if (!limit.allowed) {
+      return { success: false, error: 'Too many upload attempts. Please try again later.' }
+    }
+    if (!isSafeUploadUrl(input.proofOfAddressFileUrl, allowedUploadHosts())) {
+      return { success: false, error: 'Upload the document to the secure storage bucket before submitting.' }
+    }
+
     const existing = await db.select().from(schoolRegistrationApplication).where(eq(schoolRegistrationApplication.id, input.applicationId))
     if (!existing.length) {
       return { success: false, error: 'Application not found.' }
+    }
+    const application = existing[0]
+    if (application.approvalStatus === 'APPROVED' || application.documentVerificationStatus === 'VERIFIED') {
+      return { success: false, error: 'This application can no longer be modified.' }
     }
 
     await db.update(schoolRegistrationApplication)
@@ -385,7 +444,10 @@ export async function uploadSchoolApplicationDocumentAction(input: {
         documentVerificationStatus: 'PENDING',
         updatedAt: new Date(),
       })
-      .where(eq(schoolRegistrationApplication.id, input.applicationId))
+      .where(and(
+        eq(schoolRegistrationApplication.id, input.applicationId),
+        eq(schoolRegistrationApplication.approvalStatus, application.approvalStatus),
+      ))
 
     return { success: true }
   } catch (error: any) {

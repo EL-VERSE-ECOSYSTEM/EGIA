@@ -25,6 +25,27 @@ function withSecurityHeaders(res: NextResponse) {
   return res
 }
 
+/**
+ * Resolve a stable client key for rate limiting. A raw `x-forwarded-for` header
+ * can contain a comma separated chain and is client-spoofable when the app is
+ * not behind a trusted proxy, so always take the first hop and normalise it.
+ */
+function getClientIp(request: NextRequest) {
+  const requestWithIp = request as NextRequest & { ip?: string }
+  const candidate = requestWithIp.ip
+    || request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+    || request.headers.get('x-real-ip')?.trim()
+    || '127.0.0.1'
+  return candidate.replace(/[^a-fA-F0-9:.]/g, '').slice(0, 64) || '127.0.0.1'
+}
+
+function pruneRateLimitMap(now: number) {
+  if (rateLimitMap.size < 10_000) return
+  for (const [key, value] of rateLimitMap) {
+    if (now > value.resetTime) rateLimitMap.delete(key)
+  }
+}
+
 function copyCookies(from: NextResponse, to: NextResponse) {
   from.cookies.getAll().forEach((cookie) => {
     to.cookies.set(cookie)
@@ -45,13 +66,13 @@ export async function proxy(request: NextRequest) {
   }
 
   // Rate Limiting
-  const requestWithIp = request as NextRequest & { ip?: string }
-  const ip = requestWithIp.ip || request.headers.get('x-forwarded-for') || '127.0.0.1'
+  const ip = getClientIp(request)
   const isAuthRoute = pathname.startsWith('/auth/') || pathname.startsWith('/api/')
   const limit = isAuthRoute ? LIMIT_AUTH_API : LIMIT_GENERAL
   const windowMs = isAuthRoute ? (5 * 60 * 1000) : WINDOW_MS
 
   const now = Date.now()
+  pruneRateLimitMap(now)
   const rateLimitKey = `${ip}:${isAuthRoute ? 'auth-api' : 'general'}`
   const rateLimitInfo = rateLimitMap.get(rateLimitKey)
 
@@ -137,9 +158,11 @@ export async function proxy(request: NextRequest) {
     return redirectWithSessionCookies(new URL('/dashboard-redirect', request.url), response)
   }
 
-  // Protect role-specific sub-dashboards
+  // Protect role-specific sub-dashboards. Prefer server-written app_metadata;
+  // fall back to user_metadata for older sessions. The dashboard layouts
+  // re-check the database role before rendering any data.
   if (isAuthenticated && pathname.startsWith('/dashboard/')) {
-    let role = (user?.user_metadata?.role || '').toUpperCase()
+    let role = (user?.app_metadata?.role || user?.user_metadata?.role || '').toUpperCase()
 
     if (role === 'PUPIL') {
       role = 'STUDENT'

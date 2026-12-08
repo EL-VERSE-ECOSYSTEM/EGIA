@@ -1,7 +1,6 @@
 import { createClient } from '@/utils/supabase/server'
 import { cookies } from 'next/headers'
 import { db } from './db'
-import { userRole } from './db/schema'
 import { resolveIdentities } from './auth/resolveIdentities'
 import { isSuperAdminEmail, isSuperAdminUser } from './auth/super-admin'
 
@@ -53,16 +52,9 @@ async function getSessionImpl() {
   const schoolId = primaryIdentity?.schoolId || null
   const adminLevel = primaryIdentity?.adminLevel || null
 
-  try {
-    await db.insert(userRole).values({
-      id: crypto.randomUUID(),
-      userId: applicationUserId,
-      role: finalRole as any,
-      createdAt: new Date(),
-    }).onConflictDoNothing()
-  } catch {
-    // ignore duplicate conflict
-  }
+  // Roles are only ever granted by the registration, invitation and admin
+  // provisioning flows. Never persist a role as a side effect of reading a
+  // session; doing so could create conflicting roles for the same user.
 
   // Sync user_metadata if role or school_id in Supabase auth metadata is missing or out of sync
   if (
