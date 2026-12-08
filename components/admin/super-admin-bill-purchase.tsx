@@ -29,6 +29,21 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+async function readJsonResponse(response: Response): Promise<Record<string, unknown>> {
+  const raw = await response.text()
+  if (!raw.trim()) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return asRecord(parsed) ?? {}
+  } catch {
+    throw new Error(response.ok ? 'The server returned an unreadable response. Please retry.' : `Request failed (${response.status}). Please retry.`)
+  }
+}
+
+function responseError(body: Record<string, unknown>, fallback: string) {
+  return typeof body.error === 'string' ? body.error : fallback
+}
+
 const serviceNames: Record<Service, string> = {
   AIRTIME: 'Airtime',
   DATA: 'Mobile data',
@@ -73,15 +88,15 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
     const params = new URLSearchParams({ service: targetService, ...extra })
     const url = isSuperAdmin ? '/api/v1/admin/vtu/catalog' : '/api/v1/bills/catalog'
     const response = await fetch(`${url}?${params}`, { cache: 'no-store' })
-    const body = await response.json()
-    if (!response.ok) throw new Error(body.error || 'Bill options could not be loaded.')
+    const body = await readJsonResponse(response)
+    if (!response.ok) throw new Error(responseError(body, 'Bill options could not be loaded.'))
     return Array.isArray(body.data) ? body.data as CatalogItem[] : []
   }, [isSuperAdmin])
 
   const loadHistory = useCallback(async () => {
     const response = await fetch(isSuperAdmin ? '/api/v1/admin/vtu/purchases' : '/api/v1/bills/purchases', { cache: 'no-store' })
-    const body = await response.json()
-    if (!response.ok) throw new Error(body.error || 'Purchase history could not be loaded.')
+    const body = await readJsonResponse(response)
+    if (!response.ok) throw new Error(responseError(body, 'Purchase history could not be loaded.'))
     setHistory(Array.isArray(body.purchases) ? body.purchases as PurchaseRecord[] : [])
     if (typeof body.walletBalance === 'string') setWalletBalance(body.walletBalance)
   }, [isSuperAdmin])
@@ -90,8 +105,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
     if (!isSuperAdmin) return
     try {
       const response = await fetch('/api/v1/admin/vtu/account', { cache: 'no-store' })
-      const body = await response.json()
-      if (!response.ok) throw new Error(body.error || 'Provider balance could not be loaded.')
+      const body = await readJsonResponse(response)
+      if (!response.ok) throw new Error(responseError(body, 'Provider balance could not be loaded.'))
       setProviderBalance(Number(body.walletBalance))
       setProviderBalanceError('')
     } catch (error) {
@@ -173,8 +188,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reference }),
     }).then(async (response) => {
-      const body = await response.json()
-      if (!response.ok) throw new Error(body.error || 'Payment status could not be confirmed.')
+      const body = await readJsonResponse(response)
+      if (!response.ok) throw new Error(responseError(body, 'Payment status could not be confirmed.'))
       if (!active) return
       setResult(body.data ?? null)
       if (body.status === 'SUCCESS') toast.success('Payment confirmed and bill purchased.')
@@ -245,8 +260,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ providerId, meterNumber, meterType }),
       })
-      const body = await response.json()
-      if (!response.ok) throw new Error(body.error || 'The meter could not be verified.')
+      const body = await readJsonResponse(response)
+      if (!response.ok) throw new Error(responseError(body, 'The meter could not be verified.'))
       setVerifiedMeter(body.data ?? {})
       const details = asRecord(body.data)
       setCustomerName(String(details?.customer_name ?? details?.name ?? ''))
@@ -308,10 +323,10 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
           bill: body,
         }),
       })
-      const responseBody = await response.json()
+      const responseBody = await readJsonResponse(response)
       if (!response.ok) {
         setResult(responseBody)
-        throw new Error(responseBody.error || 'The purchase could not be completed.')
+        throw new Error(responseError(responseBody, 'The purchase could not be completed.'))
       }
       if (!isSuperAdmin && typeof responseBody.authorizationUrl === 'string') {
         window.location.assign(responseBody.authorizationUrl)

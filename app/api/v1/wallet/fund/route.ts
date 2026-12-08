@@ -61,10 +61,12 @@ export async function POST(request: Request) {
         }),
         cache: 'no-store',
       })
-      const result = await response.json() as {
-        status?: boolean
-        message?: string
-        data?: { authorization_url?: string }
+      const responseText = await response.text()
+      let result: { status?: boolean; message?: string; data?: { authorization_url?: string } }
+      try {
+        result = responseText.trim() ? JSON.parse(responseText) : {}
+      } catch {
+        result = {}
       }
       if (!response.ok || !result.status || !result.data?.authorization_url) {
         await db.update(walletTransaction).set({ status: 'FAILED', updatedAt: new Date() })

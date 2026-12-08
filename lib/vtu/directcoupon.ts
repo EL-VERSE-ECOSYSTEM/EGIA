@@ -52,9 +52,10 @@ export async function directCouponRequest(
     throw new DirectCouponError('The provider did not confirm the bill purchase.', 'UNKNOWN')
   }
 
+  const raw = await response.text().catch(() => '')
   let result: unknown
   try {
-    result = await response.json()
+    result = raw.trim() ? JSON.parse(raw) : null
   } catch {
     throw new DirectCouponError('The bill provider returned an unreadable response.', 'UNKNOWN')
   }

@@ -31,6 +31,13 @@ type Bank = { name: string; code: string }
 type FeeOption = { studentId: string; studentName: string; feeType: string; amount: string }
 type TransactionCategory = 'All' | 'Funding' | 'Withdrawals' | 'School fees' | 'Bills' | 'Rewards' | 'Other'
 
+async function readJson<T>(response: Response): Promise<T> {
+  const raw = await response.text()
+  if (!raw.trim()) throw new Error(response.ok ? 'The server returned an empty response. Please retry.' : `Request failed (${response.status}). Please retry.`)
+  try { return JSON.parse(raw) as T }
+  catch { throw new Error(response.ok ? 'The server returned an unreadable response. Please retry.' : `Request failed (${response.status}). Please retry.`) }
+}
+
 async function postJson(url: string, body: Record<string, string | number>, idempotencyKey?: string) {
   const response = await fetch(url, {
     method: 'POST',
@@ -40,7 +47,7 @@ async function postJson(url: string, body: Record<string, string | number>, idem
     },
     body: JSON.stringify(body),
   })
-  const result = await response.json() as { error?: string; message?: string; checkoutUrl?: string; status?: string; accountName?: string; bankName?: string }
+  const result = await readJson<{ error?: string; message?: string; checkoutUrl?: string; status?: string; accountName?: string; bankName?: string }>(response)
   if (!response.ok) throw new Error(result.error || 'Wallet request failed.')
   return result
 }
@@ -74,13 +81,13 @@ export function WalletPanel() {
         fetch('/api/v1/wallet', { cache: 'no-store' }),
         fetch('/api/v1/wallet/banks', { cache: 'no-store' }),
       ])
-      const walletResult = await walletResponse.json() as WalletData & { error?: string }
-      const bankResult = await banksResponse.json() as { banks?: Bank[]; error?: string }
+      const walletResult = await readJson<WalletData & { error?: string }>(walletResponse)
+      const bankResult = await readJson<{ banks?: Bank[]; error?: string }>(banksResponse)
       if (!walletResponse.ok) throw new Error(walletResult.error || 'Wallet could not be loaded.')
       if (!banksResponse.ok) throw new Error(bankResult.error || 'Bank list could not be loaded.')
       if (walletResult.role === 'PARENT') {
         const feesResponse = await fetch('/api/v1/wallet/fees', { cache: 'no-store' })
-        const feesResult = await feesResponse.json() as { fees?: FeeOption[]; error?: string }
+        const feesResult = await readJson<{ fees?: FeeOption[]; error?: string }>(feesResponse)
         if (!feesResponse.ok) throw new Error(feesResult.error || 'School fees could not be loaded.')
         setFees(feesResult.fees || [])
       }
