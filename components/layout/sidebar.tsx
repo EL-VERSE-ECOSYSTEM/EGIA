@@ -213,21 +213,21 @@ export function Sidebar({ role, isOpen = false, onClose }: SidebarProps) {
         .from('user')
         .select('schoolid')
         .eq('id', user.id)
-        .maybeSingle()
+        .maybeSingle() as any
 
-      const schoolId = userRec?.schoolid || user.user_metadata?.school_id
+      const schoolId = (userRec as any)?.schoolid || user.user_metadata?.school_id
 
       if (schoolId) {
         const { data: sch } = await supabase
           .from('school')
           .select('name, logo_url')
           .eq('id', schoolId)
-          .maybeSingle()
+          .maybeSingle() as any
 
         if (sch) {
           setSchoolInfo({
-            name: String(sch.name || 'EL LEARNERS'),
-            logoUrl: String(sch.logo_url || '/logo.svg')
+            name: String((sch as any).name || 'EL LEARNERS'),
+            logoUrl: String((sch as any).logo_url || '/logo.svg')
           })
         }
       }
@@ -239,12 +239,12 @@ export function Sidebar({ role, isOpen = false, onClose }: SidebarProps) {
           .select('level, department')
           .eq('userid', user.id)
           .eq('is_active', true)
-          .maybeSingle()
+          .maybeSingle() as any
 
         if (roleRec) {
           setAdminRoleInfo({
-            level: String(roleRec.level || 'PRIMARY_ADMIN'),
-            department: roleRec.department ? String(roleRec.department) : null,
+            level: String((roleRec as any).level || 'PRIMARY_ADMIN'),
+            department: (roleRec as any).department ? String((roleRec as any).department) : null,
           })
         }
       }

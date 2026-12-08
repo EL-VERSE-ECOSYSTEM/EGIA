@@ -11,6 +11,7 @@ import { isSuperAdminEmail, isSuperAdminUser } from '@/lib/auth/super-admin'
 import { generateTemporaryPassword } from '@/lib/onboarding-credentials'
 import { sendSchoolApprovalEmailOnce } from '@/lib/school-approval-email'
 import { handleCBTDecision } from '@/app/actions/admin-cbt'
+import { verifyPaystackPayment as serviceVerifyPaystackPayment } from '@/lib/payments/service'
 
 async function checkSuperAdminPermission() {
   const session = await auth.getSession()
@@ -191,9 +192,35 @@ export async function toggleSchoolParentRegistrationAction(schoolId: string, all
   }
 }
 
-export async function updateSchoolPaymentStatusAction(schoolId: string, status: 'PAID' | 'PENDING') {
+export async function updateSchoolPaymentStatusAction(schoolId: string, status: 'PAID' | 'PENDING', paymentReference?: string) {
   try {
     await checkSuperAdminPermission()
+
+    const schoolRecord = await db.query.school.findFirst({ where: eq(school.id, schoolId) })
+    if (!schoolRecord) throw new Error('School not found.')
+
+    // If marking PAID, require a verified Paystack payment reference — prevents bypass.
+    if (status === 'PAID') {
+      if (!paymentReference || typeof paymentReference !== 'string' || paymentReference.length > 100) {
+        throw new Error('A verified Paystack payment reference is required to mark a school as PAID.')
+      }
+
+      // Verify the payment reference exists and is successful in the database.
+      const existingSchoolByRef = await db.query.school.findFirst({ where: eq(school.paymentReference, paymentReference) })
+      if (!existingSchoolByRef || existingSchoolByRef.id !== schoolId) {
+        throw new Error('The payment reference does not match this school.')
+      }
+
+      if (schoolRecord.paymentStatus === 'PAID') {
+        return { success: true } // Already paid — idempotent
+      }
+
+      // Confirm with Paystack server-side before marking PAID.
+      const verification = await serviceVerifyPaystackPayment({ reference: paymentReference, expectedAmount: 30161.25 })
+      if (!verification.success || verification.status !== 'success') {
+        throw new Error('Paystack verification failed. Payment cannot be marked PAID without a successful provider confirmation.')
+      }
+    }
 
     await db.update(school)
       .set({ paymentStatus: status, updatedAt: new Date() })

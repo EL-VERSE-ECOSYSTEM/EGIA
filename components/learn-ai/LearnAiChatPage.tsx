@@ -5,7 +5,7 @@ import { ArrowUpRight, Bot, LoaderCircle, MessageSquare, RotateCcw, Send, Sparkl
 import { toast } from 'sonner'
 import { loadLearnAiHistory, saveLearnAiHistory } from '@/lib/learn-ai-history'
 
-type Message = { role: 'user' | 'assistant'; content: string }
+type Message = { role: 'user' | 'assistant'; content: string; timestamp?: string }
 type Balance = { daily_remaining: number; paid_remaining: number; reset_at: string }
 
 const packages = [
@@ -70,7 +70,7 @@ export function LearnAiChatPage() {
     const text = content.trim()
     if (!text || isSending) return
 
-    const nextMessages = [...messages, { role: 'user' as const, content: text }].slice(-10)
+    const nextMessages = [...messages, { role: 'user' as const, content: text, timestamp: new Date().toISOString() }].slice(-10)
     setMessages(nextMessages)
     setInput('')
     setError('')
@@ -92,7 +92,7 @@ export function LearnAiChatPage() {
         }
         throw new Error(result.error || 'Learn AI could not answer.')
       }
-      setMessages((current) => [...current, { role: 'assistant' as const, content: result.answer }].slice(-10))
+      setMessages((current) => [...current, { role: 'assistant' as const, content: result.answer, timestamp: new Date().toISOString() }].slice(-10))
       setBalance(result)
     } catch (requestError) {
       const message = requestError instanceof Error ? requestError.message : 'Learn AI could not answer.'
@@ -175,11 +175,15 @@ export function LearnAiChatPage() {
               </div>
             </div>
           )}
-          {messages.map((message, index) => (
-            <div key={`${message.role}-${index}`} className={`max-w-[min(46rem,95%)] whitespace-pre-wrap rounded-xl px-4 py-3 text-sm leading-6 ${message.role === 'user' ? 'ml-auto bg-emerald-800 text-white' : 'border border-slate-200 bg-white text-slate-800'}`}>
-              {message.content}
-            </div>
-          ))}
+          {messages.map((message, index) => {
+            const time = message.timestamp ? new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+            return (
+              <div key={`${message.role}-${index}-${time}`} className={`max-w-[min(46rem,95%)] whitespace-pre-wrap rounded-xl px-4 py-3 text-sm leading-6 flex flex-col gap-1 ${message.role === 'user' ? 'ml-auto bg-emerald-800 text-white' : 'border border-slate-200 bg-white text-slate-800'}`}>
+                {message.content}
+                <span className={`text-[10px] ${message.role === 'user' ? 'ml-auto text-emerald-400/70' : 'text-slate-400/70'}`}>{time}</span>
+              </div>
+            )
+          })}
           {isSending && <div className="flex items-center gap-2 text-sm text-slate-500"><LoaderCircle className="size-4 animate-spin" aria-hidden="true" />Thinking…</div>}
           {error && <p role="alert" className="mx-auto max-w-2xl rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
           <div ref={endRef} />
