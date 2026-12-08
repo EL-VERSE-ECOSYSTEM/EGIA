@@ -1068,7 +1068,7 @@ export const platformBillPurchase = pgTable('platform_bill_purchase', {
   schoolId: text('school_id').references(() => school.id),
   service: text('service').notNull(),
   status: text('status').notNull().default('PROCESSING'),
-  paymentMethod: text('payment_method').notNull().default('PROVIDER_BALANCE'),
+  paymentMethod: text('payment_method').notNull().default('WALLET'),
   paymentReference: text('payment_reference').unique(),
   encryptedProviderPayload: text('encrypted_provider_payload'),
   encryptedProviderResult: text('encrypted_provider_result'),

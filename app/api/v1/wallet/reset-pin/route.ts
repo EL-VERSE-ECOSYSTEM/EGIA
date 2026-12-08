@@ -18,7 +18,6 @@ export async function POST(request: Request) {
 
   try {
     const context = await getWalletContext()
-    if (context.role === 'SUPER_ADMIN') return NextResponse.json({ error: 'This account does not have a personal wallet PIN.' }, { status: 403 })
     await verifyWalletOtp(context.email, parsed.data.otp, 'WALLET_PIN_RESET')
     const pinHash = await bcrypt.hash(parsed.data.pin, 12)
     await db.insert(walletSecurity).values({

@@ -64,6 +64,8 @@ export function Sidebar({ role, isOpen = false, onClose }: SidebarProps) {
         { label: 'Student Gifting', icon: Award, href: '/dashboard/super-admin/gifts' },
         { label: 'CBT Approvals', icon: GraduationCap, href: '/dashboard/super-admin/cbts' },
         { label: 'Real-Time Wallets & Ledger', icon: Wallet, href: '/dashboard/super-admin/wallets' },
+        { label: 'My Wallet', icon: Wallet, href: '/dashboard/super-admin/wallet' },
+        { label: 'Buy Bills', icon: CreditCard, href: '/dashboard/super-admin/bills' },
         { label: 'Active Users', icon: User, href: '/dashboard/super-admin/active-users' },
         { label: 'Students List', icon: Users, href: '/dashboard/admin/users/students/list' },
         { label: 'Teachers List', icon: User, href: '/dashboard/admin/users/teachers/list' },

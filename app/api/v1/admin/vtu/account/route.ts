@@ -6,13 +6,11 @@ export async function GET() {
   try {
     const actor = await getWalletContext()
     if (actor.role !== 'SUPER_ADMIN') return NextResponse.json({ error: 'Super Admin access is required.' }, { status: 403 })
-
     const result = await directCouponRequest('/api/user')
     const account = result.data
     if (!account || Array.isArray(account)) return NextResponse.json({ error: 'Provider account details are unavailable.' }, { status: 502 })
     const balance = Number(account.wallet_balance)
     if (!Number.isFinite(balance) || balance < 0) return NextResponse.json({ error: 'Provider balance is invalid.' }, { status: 502 })
-
     return NextResponse.json({
       id: typeof account.id === 'number' || typeof account.id === 'string' ? account.id : null,
       username: typeof account.username === 'string' ? account.username : null,

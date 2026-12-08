@@ -77,7 +77,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   const [result, setResult] = useState<unknown>(null)
   const [history, setHistory] = useState<PurchaseRecord[]>([])
   const [loadingHistory, setLoadingHistory] = useState(true)
-  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK' | 'PROVIDER_BALANCE'>(() => isSuperAdmin ? 'PROVIDER_BALANCE' : 'WALLET')
+  const [paymentMethod, setPaymentMethod] = useState<'WALLET' | 'PAYSTACK' | 'PROVIDER_BALANCE'>('WALLET')
   const [walletPin, setWalletPin] = useState('')
   const [walletBalance, setWalletBalance] = useState<string | null>(null)
   const [providerBalance, setProviderBalance] = useState<number | null>(null)
@@ -106,12 +106,14 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
     try {
       const response = await fetch('/api/v1/admin/vtu/account', { cache: 'no-store' })
       const body = await readJsonResponse(response)
-      if (!response.ok) throw new Error(responseError(body, 'Provider balance could not be loaded.'))
-      setProviderBalance(Number(body.walletBalance))
+      if (!response.ok) throw new Error(responseError(body, 'DirectCoupon balance could not be loaded.'))
+      const balance = Number(body.walletBalance)
+      if (!Number.isFinite(balance) || balance < 0) throw new Error('DirectCoupon balance response is invalid.')
+      setProviderBalance(balance)
       setProviderBalanceError('')
     } catch (error) {
       setProviderBalance(null)
-      setProviderBalanceError(error instanceof Error ? error.message : 'Provider balance could not be loaded.')
+      setProviderBalanceError(error instanceof Error ? error.message : 'DirectCoupon balance could not be loaded.')
     }
   }, [isSuperAdmin])
 
@@ -172,8 +174,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
   }, [loadHistory])
 
   useEffect(() => {
-    void loadProviderBalance()
     if (!isSuperAdmin) return
+    void loadProviderBalance()
     const timer = window.setInterval(() => { void loadProviderBalance() }, 30_000)
     return () => window.clearInterval(timer)
   }, [isSuperAdmin, loadProviderBalance])
@@ -276,8 +278,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
 
   async function submitPurchase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const paymentCopy = isSuperAdmin
-      ? 'This uses the configured DirectCoupon balance.'
+    const paymentCopy = paymentMethod === 'PROVIDER_BALANCE'
+      ? 'This uses the Super Admin DirectCoupon provider balance.'
       : paymentMethod === 'WALLET' ? 'The amount will be deducted from your wallet.' : 'You will be redirected to Paystack.'
     if (!window.confirm(`Confirm ${serviceNames[service]} purchase${amountPreview > 0 ? ` for ₦${amountPreview.toLocaleString()}` : ''}? ${paymentCopy}`)) return
 
@@ -360,9 +362,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
             <div>
               <CardTitle className="text-2xl font-black tracking-tight">Pay a bill</CardTitle>
               <CardDescription className="mt-2 max-w-xl text-slate-300">
-                {isSuperAdmin
-                  ? 'Buy airtime, data, electricity, cable TV, Talkmore, and exam PINs from your wallet, Paystack, or the configured provider balance.'
-                  : 'Buy airtime, data, electricity, cable TV, Talkmore, and exam PINs with your wallet or Paystack.'}
+                Buy airtime, data, electricity, cable TV, Talkmore, and exam PINs with your wallet or Paystack{isSuperAdmin ? ', or use the DirectCoupon provider balance.' : '.'}
               </CardDescription>
             </div>
             <span className="rounded-2xl bg-violet-500/15 p-3 text-violet-200">
@@ -382,7 +382,11 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
               Open wallet
             </a>
           </section>
-          {isSuperAdmin && <section className="rounded-2xl border border-violet-200 bg-violet-50 p-4" aria-label="DirectCoupon provider balance"><p className="text-xs font-semibold text-violet-700">DirectCoupon provider balance</p><p className="mt-1 text-xl font-black text-violet-950">{providerBalance === null ? 'Unavailable' : `₦${providerBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`}</p>{providerBalanceError && <p className="mt-1 text-xs text-rose-700">{providerBalanceError}</p>}</section>}
+          {isSuperAdmin && <section className="rounded-2xl border border-violet-200 bg-violet-50 p-4" aria-label="DirectCoupon provider balance">
+            <p className="text-xs font-semibold text-violet-700">DirectCoupon provider balance</p>
+            <p className="mt-1 text-xl font-black text-violet-950">{providerBalance === null ? 'Unavailable' : `₦${providerBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`}</p>
+            {providerBalanceError && <p className="mt-1 text-xs text-rose-700">{providerBalanceError}</p>}
+          </section>}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {serviceLabels.map((option) => (
               <button
@@ -498,8 +502,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                   </p>
                 )}
 
-                {(!isSuperAdmin || paymentMethod !== undefined) && (
-                  <>
+                <>
                     <fieldset className="space-y-3">
                       <legend className="text-sm font-semibold text-slate-800">Payment method</legend>
                       <div className={`grid gap-3 ${isSuperAdmin ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
@@ -521,8 +524,8 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                           selected={paymentMethod === 'PROVIDER_BALANCE'}
                           onClick={() => setPaymentMethod('PROVIDER_BALANCE')}
                           icon={<Zap className="h-4 w-4" />}
-                          title="Provider balance"
-                          description="Use the configured platform balance"
+                          title="DirectCoupon balance"
+                          description="Use the provider account balance"
                         />}
                       </div>
                     </fieldset>
@@ -531,8 +534,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                         <input className={inputClass} type="password" inputMode="numeric" autoComplete="current-password" maxLength={6} value={walletPin} onChange={(event) => setWalletPin(event.target.value.replace(/\D/g, '').slice(0, 6))} required />
                       </Field>
                     )}
-                  </>
-                )}
+                </>
 
                 {items.length === 0 && !loadingCatalog && (
                   <p className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -557,7 +559,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
           )}
           <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-950">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            If the provider response is uncertain, the transaction is marked unknown. Check the provider balance and history before attempting another purchase.
+            If the provider response is uncertain, the transaction is marked unknown. Check purchase history before attempting another purchase.
           </div>
         </CardContent>
       </Card>
@@ -586,7 +588,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
                   <div className="min-w-0">
                     <p className="truncate text-sm font-bold text-slate-900">{purchase.description || serviceNames[purchase.service as Service] || purchase.service}</p>
                     <p className="mt-1 text-xs text-slate-500">
-                      {purchase.recipientMasked || 'No recipient'} · {purchase.paymentMethod || 'Provider balance'} · {new Date(purchase.createdAt).toLocaleString()}
+                      {purchase.recipientMasked || 'No recipient'} · {purchase.paymentMethod === 'WALLET' ? 'Wallet' : purchase.paymentMethod === 'PAYSTACK' ? 'Paystack' : isSuperAdmin && purchase.paymentMethod === 'PROVIDER_BALANCE' ? 'DirectCoupon balance' : 'Legacy'} · {new Date(purchase.createdAt).toLocaleString()}
                     </p>
                     {purchase.amount && <p className="mt-1 text-sm font-semibold text-slate-700">₦{Number(purchase.amount).toLocaleString()}</p>}
                     {purchase.providerResult != null && (

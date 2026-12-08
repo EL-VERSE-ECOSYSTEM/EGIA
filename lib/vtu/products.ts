@@ -42,8 +42,12 @@ export async function getBillCatalog(service: BillService, providerId?: string, 
     : service === 'ELECTRICITY' ? '/api/electricity?providers'
     : service === 'CABLE' ? providerId ? `/api/cable?packages&provider_id=${encodeURIComponent(providerId)}` : '/api/cable?providers'
     : service === 'TALKMORE' ? networkId ? `/api/talkmore?plans&network_id=${encodeURIComponent(networkId)}` : '/api/talkmore?networks'
-    : boardId ? `/api/exam_pin?board_id=${encodeURIComponent(boardId)}` : '/api/exam_pin?boards'
-  return getProviderData(await directCouponRequest(path))
+    : '/api/exam_pin?boards'
+  const data = getProviderData(await directCouponRequest(path))
+  // DirectCoupon's boards endpoint includes both board IDs and prices; it has no board_id detail endpoint.
+  return service === 'EXAM_PIN' && boardId
+    ? data.filter((item) => matchesId(item, boardId))
+    : data
 }
 
 export async function verifyElectricityMeter(providerId: string, meterNumber: string, meterType: 'PREPAID' | 'POSTPAID') {
@@ -131,8 +135,7 @@ export async function resolveBill(input: BillPurchaseInput, idempotencyKey: stri
   } else {
     const boards = await getBillCatalog('EXAM_PIN')
     if (!boards.some((item) => matchesId(item, input.boardId))) throw new Error('Choose a valid exam board from the available options.')
-    const details = await getBillCatalog('EXAM_PIN', undefined, input.boardId)
-    const board = details[0]
+    const board = boards.find((item) => matchesId(item, input.boardId))
     if (!board) throw new Error('The provider did not return pricing for this exam board.')
     const price = numericField(board, ['amount', 'price', 'cost'])
     if (price <= 0) throw new Error('The provider did not return a valid price for this exam PIN.')

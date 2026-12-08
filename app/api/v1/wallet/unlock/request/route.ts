@@ -6,7 +6,6 @@ export async function POST(request: Request) {
   if (!hasSameOrigin(request)) return NextResponse.json({ error: 'Cross-origin wallet requests are not allowed.' }, { status: 403 })
   try {
     const context = await getWalletContext()
-    if (context.role === 'SUPER_ADMIN') return NextResponse.json({ error: 'This account does not have a personal wallet.' }, { status: 403 })
     if (!context.email) return NextResponse.json({ error: 'A verified account email is required.' }, { status: 400 })
     await sendWalletOtp(context.userId, context.email, 'WALLET_UNLOCK')
     return NextResponse.json({ success: true, message: 'A verification code has been sent to your account email.' })

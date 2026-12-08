@@ -5,7 +5,7 @@ import { ArrowDownToLine, Loader2, LockKeyhole, ShieldAlert, Wallet } from 'luci
 import { createClient } from '@/lib/supabase/client'
 
 type WalletData = {
-  role: 'TEACHER' | 'SCHOOL_ADMIN' | 'PARENT' | 'STUDENT'
+  role: 'TEACHER' | 'SCHOOL_ADMIN' | 'PARENT' | 'STUDENT' | 'SUPER_ADMIN'
   balance: string
   heldBalance: string
   currency: string
@@ -47,7 +47,7 @@ async function postJson(url: string, body: Record<string, string | number>, idem
     },
     body: JSON.stringify(body),
   })
-  const result = await readJson<{ error?: string; message?: string; checkoutUrl?: string; status?: string; accountName?: string; bankName?: string }>(response)
+  const result = await readJson<{ error?: string; message?: string; checkoutUrl?: string; status?: string; success?: boolean; accountName?: string; bankName?: string }>(response)
   if (!response.ok) throw new Error(result.error || 'Wallet request failed.')
   return result
 }
@@ -103,6 +103,24 @@ export function WalletPanel() {
   useEffect(() => { void load() }, [load])
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const reference = params.get('reference') || params.get('trxref')
+    if (!reference) return
+    let active = true
+    void postJson('/api/v1/wallet/fund/confirm', { reference }).then((result) => {
+      if (!active) return
+      if (result.status === 'success' || result.success) setMessage('Paystack funding confirmed. Your wallet balance has been updated.')
+      else setMessage('Paystack is still confirming this funding. Your balance will update automatically once confirmed.')
+      void load()
+    }).catch((confirmError: unknown) => {
+      if (active) setError(confirmError instanceof Error ? confirmError.message : 'Wallet funding status could not be confirmed yet.')
+    }).finally(() => {
+      if (active) window.history.replaceState({}, '', window.location.pathname)
+    })
+    return () => { active = false }
+  }, [load])
+
+  useEffect(() => {
     if (!data?.walletId) return
     const supabase = createClient()
     let channel = supabase.channel(`wallet-live:${data.walletId}`)
@@ -147,7 +165,7 @@ export function WalletPanel() {
   const savePin = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
     await postJson('/api/v1/wallet/set-pin', { pin: newPin })
     setNewPin('')
-    setMessage('Withdrawal PIN set.')
+    setMessage('Wallet PIN set.')
     await load()
   })
 
@@ -164,7 +182,10 @@ export function WalletPanel() {
     const result = await postJson('/api/v1/wallet/fund', {
       amount: Number(fundingAmount),
     }, window.crypto.randomUUID())
-    window.location.assign(String(result.checkoutUrl))
+    if (typeof result.checkoutUrl !== 'string' || new URL(result.checkoutUrl).origin !== 'https://checkout.paystack.com') {
+      throw new Error('Paystack did not return a valid checkout link.')
+    }
+    window.location.assign(result.checkoutUrl)
   })
 
   const startOtp = async (mode: 'unlock' | 'reset') => {
@@ -244,17 +265,16 @@ export function WalletPanel() {
       {message && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">{message}</p>}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        {data.role === 'PARENT' && (
-          <>
+        <>
             <form onSubmit={fundWallet} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
-              <h2 className="font-bold text-slate-900 dark:text-white">Fund wallet</h2>
+              <h2 className="font-bold text-slate-900 dark:text-white">Fund {data.role === 'SCHOOL_ADMIN' ? 'school wallet' : 'wallet'}</h2>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-fund-amount">Amount (minimum NGN 100)</label>
               <input id="wallet-fund-amount" type="number" min={100} step={1} required value={fundingAmount} onChange={(event) => setFundingAmount(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
               <button type="submit" disabled={busy} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500">
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <Wallet className="size-4" />} Continue to secure payment
               </button>
             </form>
-            <form onSubmit={paySchoolFee} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
+            {data.role === 'PARENT' && <form onSubmit={paySchoolFee} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
               <h2 className="font-bold text-slate-900 dark:text-white">Pay school fees</h2>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-school-fee">Linked student and fee</label>
               <select id="wallet-school-fee" required value={selectedFee} onChange={(event) => setSelectedFee(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white">
@@ -263,9 +283,8 @@ export function WalletPanel() {
               </select>
               {fees.length === 0 && <p className="text-xs text-slate-500 dark:text-slate-400">No active fees for your linked students.</p>}
               <button type="submit" disabled={busy || !selectedFee} className="h-11 w-full rounded-lg bg-indigo-700 px-4 text-sm font-bold text-white hover:bg-indigo-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500">Pay from wallet</button>
-            </form>
-          </>
-        )}
+            </form>}
+        </>
         {canWithdraw && (
           <form onSubmit={withdraw} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
             <h2 className="font-bold text-slate-900 dark:text-white">Withdraw funds</h2>
@@ -299,11 +318,12 @@ export function WalletPanel() {
 
           {!data.hasPin && (
             <form onSubmit={savePin} className="space-y-3">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-new-pin">Set 6-digit withdrawal PIN</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-new-pin">Set six-digit wallet PIN</label>
               <input id="wallet-new-pin" type="password" inputMode="numeric" maxLength={6} minLength={6} required value={newPin} onChange={(event) => setNewPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
               <button type="submit" disabled={busy} className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Set PIN</button>
             </form>
           )}
+          {data.hasPin && <button type="button" disabled={busy} onClick={() => void startOtp('reset')} className="text-xs font-semibold text-indigo-700 underline dark:text-indigo-300">Forgot wallet PIN?</button>}
 
           {otpMode && (
             <form onSubmit={confirmOtp} className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">

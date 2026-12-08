@@ -59,6 +59,15 @@ export async function directCouponRequest(
   } catch {
     throw new DirectCouponError('The bill provider returned an unreadable response.', 'UNKNOWN')
   }
+  // DirectCoupon's /api/plans endpoint returns a bare JSON array; other
+  // endpoints use the { error, data } envelope.
+  if (Array.isArray(result)) {
+    if (!response.ok) throw new DirectCouponError('The provider did not confirm the bill purchase.', 'UNKNOWN')
+    if (result.some((entry) => !isRecord(entry))) {
+      throw new DirectCouponError('The bill provider returned an unreadable response.', 'UNKNOWN')
+    }
+    return { error: false, data: result as Record<string, unknown>[] }
+  }
   if (!isRecord(result)) {
     throw new DirectCouponError('The bill provider returned an unreadable response.', 'UNKNOWN')
   }

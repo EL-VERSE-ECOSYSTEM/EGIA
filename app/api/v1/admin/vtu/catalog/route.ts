@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getProviderData, directCouponRequest } from '@/lib/vtu/directcoupon'
+import { getBillCatalog, type BillService } from '@/lib/vtu/products'
 import { getWalletContext } from '@/lib/wallet/server'
 
 const querySchema = z.object({
@@ -19,15 +19,8 @@ export async function GET(request: Request) {
     if (actor.role !== 'SUPER_ADMIN') return NextResponse.json({ error: 'Super Admin access is required.' }, { status: 403 })
 
     const { service, providerId, boardId, networkId } = parsed.data
-    const path = service === 'DATA' ? '/api/plans'
-      : service === 'AIRTIME' ? '/api/airtime?networks'
-      : service === 'ELECTRICITY' ? '/api/electricity?providers'
-      : service === 'CABLE' ? providerId ? `/api/cable?packages&provider_id=${encodeURIComponent(providerId)}` : '/api/cable?providers'
-      : service === 'TALKMORE' ? networkId ? `/api/talkmore?plans&network_id=${encodeURIComponent(networkId)}` : '/api/talkmore?networks'
-      : boardId ? `/api/exam_pin?board_id=${encodeURIComponent(boardId)}` : '/api/exam_pin?boards'
-
-    const result = await directCouponRequest(path)
-    return NextResponse.json({ data: getProviderData(result) }, { headers: { 'Cache-Control': 'no-store' } })
+    const data = await getBillCatalog(service as BillService, providerId, boardId, networkId)
+    return NextResponse.json({ data }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Sign in as a Super Admin.' }, { status: 401 })

@@ -15,7 +15,6 @@ export async function POST(request: Request) {
 
   try {
     const context = await getWalletContext()
-    if (context.role === 'SUPER_ADMIN') return NextResponse.json({ error: 'This account does not have a personal wallet.' }, { status: 403 })
     await verifyWalletOtp(context.email, parsed.data.otp, 'WALLET_UNLOCK')
     const [updated] = await db.update(walletSecurity).set({
       isWalletLocked: false,

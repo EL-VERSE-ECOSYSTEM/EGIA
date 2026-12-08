@@ -1,26 +1,47 @@
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { student, walletAccount, walletBankAccount, walletSecurity, walletTransaction } from '@/lib/db/schema'
+import { student, walletBankAccount, walletSecurity, walletTransaction } from '@/lib/db/schema'
 import { getOrCreateWallet, getWalletContext } from '@/lib/wallet/server'
 
 export async function GET() {
   try {
     const context = await getWalletContext()
     if (context.role === 'SUPER_ADMIN') {
-      const accounts = await db.select({
-        id: walletAccount.id,
-        accountType: walletAccount.accountType,
-        userId: walletAccount.userId,
-        schoolId: walletAccount.schoolId,
-        balance: walletAccount.balance,
-        heldBalance: walletAccount.heldBalance,
-        currency: walletAccount.currency,
-        updatedAt: walletAccount.updatedAt,
-      }).from(walletAccount).orderBy(desc(walletAccount.updatedAt)).limit(200)
-      const transactions = await db.select().from(walletTransaction)
-        .orderBy(desc(walletTransaction.createdAt)).limit(200)
-      return NextResponse.json({ role: context.role, accounts, transactions })
+      const wallet = await getOrCreateWallet(context)
+      const [security] = await db.select({
+        pinHash: walletSecurity.pinHash,
+        pinLockedUntil: walletSecurity.pinLockedUntil,
+        isWalletLocked: walletSecurity.isWalletLocked,
+      }).from(walletSecurity).where(eq(walletSecurity.userId, context.userId)).limit(1)
+      const transactions = await db.select({
+        id: walletTransaction.id,
+        reference: walletTransaction.reference,
+        type: walletTransaction.type,
+        status: walletTransaction.status,
+        amount: walletTransaction.amount,
+        platformFee: walletTransaction.platformFee,
+        payoutAmount: walletTransaction.payoutAmount,
+        counterpartyUserId: walletTransaction.counterpartyUserId,
+        beneficiaryStudentId: walletTransaction.beneficiaryStudentId,
+        metadata: walletTransaction.metadata,
+        createdAt: walletTransaction.createdAt,
+      }).from(walletTransaction).where(eq(walletTransaction.walletId, wallet.id))
+        .orderBy(desc(walletTransaction.createdAt)).limit(100)
+      return NextResponse.json({
+        role: context.role,
+        walletId: wallet.id,
+        studentId: null,
+        balance: wallet.balance,
+        heldBalance: wallet.heldBalance,
+        currency: wallet.currency,
+        isWalletLocked: security?.isWalletLocked ?? false,
+        pinLockedUntil: security?.pinLockedUntil ?? null,
+        hasPin: Boolean(security?.pinHash),
+        bankAccount: null,
+        scholarshipHeld: '0.00',
+        transactions,
+      }, { headers: { 'Cache-Control': 'no-store' } })
     }
 
     const wallet = await getOrCreateWallet(context)

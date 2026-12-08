@@ -16,10 +16,6 @@ export async function POST(request: Request) {
 
   try {
     const context = await getWalletContext()
-    if (context.role === 'SUPER_ADMIN') {
-      return NextResponse.json({ error: 'Super Admin accounts do not have a personal wallet PIN.' }, { status: 403 })
-    }
-
     const pinHash = await bcrypt.hash(parsed.data.pin, 12)
     const [inserted] = await db.insert(walletSecurity).values({
       userId: context.userId,

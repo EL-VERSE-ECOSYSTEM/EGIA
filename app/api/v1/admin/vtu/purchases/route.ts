@@ -13,7 +13,7 @@ import { notifyWalletPinLockout } from '@/lib/wallet/notifications'
 import { getOrCreateWallet, getWalletContext, hasSameOrigin } from '@/lib/wallet/server'
 
 const requestSchema = z.object({
-  paymentMethod: z.enum(['WALLET', 'PAYSTACK', 'PROVIDER_BALANCE']).default('PROVIDER_BALANCE'),
+  paymentMethod: z.enum(['WALLET', 'PAYSTACK', 'PROVIDER_BALANCE']),
   pin: z.string().regex(/^\d{6}$/).optional(),
   bill: billPurchaseSchema,
 }).strict()
@@ -154,44 +154,30 @@ export async function POST(request: Request) {
       providerBody: resolved.providerBody,
     })
   }
-
-  // PROVIDER_BALANCE: use the configured DirectCoupon balance (no wallet deduction)
-  try {
-    const result = await directCouponRequest(resolved.providerPath, { method: 'POST', body: resolved.providerBody })
-    const providerReference = typeof result.ref === 'string' ? result.ref.slice(0, 128) : null
-    const providerData = getProviderData(result)
-    await db.update(platformBillPurchase).set({
-      status: 'SUCCESS',
-      providerReference,
-      updatedAt: new Date(),
-    }).where(eq(platformBillPurchase.id, purchaseId))
-    return NextResponse.json({
-      success: true,
-      purchaseId,
-      providerReference,
-      data: providerData,
-    }, { status: 201, headers: { 'Cache-Control': 'no-store' } })
-  } catch (error) {
-    const rejected = error instanceof DirectCouponError && error.outcome === 'REJECTED'
-    await db.update(platformBillPurchase).set({
-      status: rejected ? 'FAILED' : 'UNKNOWN',
-      updatedAt: new Date(),
-    }).where(eq(platformBillPurchase.id, purchaseId))
-    console.error('VTU provider purchase failed.', { purchaseId, outcome: rejected ? 'REJECTED' : 'UNKNOWN' })
-
-    if (rejected) {
+  if (paymentMethod === 'PROVIDER_BALANCE') {
+    try {
+      const result = await directCouponRequest(resolved.providerPath, { method: 'POST', body: resolved.providerBody })
+      const providerReference = typeof result.ref === 'string' ? result.ref.slice(0, 128) : null
+      const providerData = getProviderData(result)
+      await db.update(platformBillPurchase).set({
+        status: 'SUCCESS',
+        providerReference,
+        encryptedProviderResult: encryptVtuResult(providerData),
+        updatedAt: new Date(),
+      }).where(and(eq(platformBillPurchase.id, purchaseId), eq(platformBillPurchase.status, 'PROCESSING')))
+      return NextResponse.json({ success: true, purchaseId, status: 'SUCCESS', amount: resolved.amount, providerReference, data: providerData }, { status: 201, headers: { 'Cache-Control': 'no-store' } })
+    } catch (error) {
+      const rejected = error instanceof DirectCouponError && error.outcome === 'REJECTED'
+      await db.update(platformBillPurchase).set({ status: rejected ? 'FAILED' : 'UNKNOWN', updatedAt: new Date() })
+        .where(and(eq(platformBillPurchase.id, purchaseId), eq(platformBillPurchase.status, 'PROCESSING')))
       return NextResponse.json({
-        error: 'The provider declined this purchase. No bill was purchased.',
+        error: rejected ? 'DirectCoupon declined the purchase.' : 'The provider outcome could not be confirmed. Check purchase history before retrying.',
         purchaseId,
-        status: 'FAILED',
-      }, { status: 502 })
+        status: rejected ? 'FAILED' : 'UNKNOWN',
+      }, { status: rejected ? 502 : 202 })
     }
-    return NextResponse.json({
-      error: 'The provider outcome could not be confirmed. Check purchase history and the provider account before retrying.',
-      purchaseId,
-      status: 'UNKNOWN',
-    }, { status: 502 })
   }
+  return NextResponse.json({ error: 'Choose a valid payment method.' }, { status: 400 })
 }
 
 async function initializePaystack(email: string, purchaseId: string, reference: string, amount: number, callbackUrl: string) {

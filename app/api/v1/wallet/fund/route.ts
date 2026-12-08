@@ -18,8 +18,8 @@ export async function POST(request: Request) {
 
   try {
     const context = await getWalletContext()
-    if (context.role !== 'PARENT') {
-      return NextResponse.json({ error: 'Only a parent can fund a personal wallet.' }, { status: 403 })
+    if (!['TEACHER', 'SCHOOL_ADMIN', 'PARENT', 'STUDENT', 'SUPER_ADMIN'].includes(context.role)) {
+      return NextResponse.json({ error: 'Your role cannot fund a wallet.' }, { status: 403 })
     }
     if (!context.email) return NextResponse.json({ error: 'A verified account email is required.' }, { status: 400 })
 
@@ -29,19 +29,23 @@ export async function POST(request: Request) {
 
     const wallet = await getOrCreateWallet(context)
     const secret = getPaystackSecret()
-    await db.insert(walletTransaction).values({
+    const [fundingCreated] = await db.insert(walletTransaction).values({
       id: randomUUID(),
       reference,
       walletId: wallet.id,
-      schoolId: context.schoolId!,
+      schoolId: context.schoolId,
       userId: context.userId,
       type: 'WALLET_FUNDING',
       status: 'PENDING',
       amount: parsed.data.amount.toFixed(2),
       metadata: { paymentMethod: 'PAYSTACK' },
-    })
+    }).onConflictDoNothing().returning({ id: walletTransaction.id })
+    if (!fundingCreated) return NextResponse.json({ error: 'This wallet funding reference has already been used.' }, { status: 409 })
 
     const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_SITE_URL || new URL(request.url).origin
+    const callbackPath = context.role === 'SUPER_ADMIN' ? '/dashboard/super-admin/wallet'
+      : context.role === 'SCHOOL_ADMIN' ? '/dashboard/admin/wallet'
+      : `/dashboard/${context.role.toLowerCase()}/wallet`
     try {
       const response = await fetch('https://api.paystack.co/transaction/initialize', {
         method: 'POST',
@@ -51,7 +55,7 @@ export async function POST(request: Request) {
           amount: parsed.data.amount * 100,
           currency: 'NGN',
           reference,
-          callback_url: `${baseUrl.replace(/\/$/, '')}/dashboard/parent/wallet`,
+          callback_url: `${baseUrl.replace(/\/$/, '')}${callbackPath}`,
           metadata: {
             purpose: 'WALLET_FUNDING',
             userId: context.userId,
