@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useCallback, useState, useEffect } from 'react'
 import DashboardLayout from '@/components/layout/dashboard-layout'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -8,7 +8,9 @@ import { Button } from '@/components/ui/button'
 import { Loader2, Video, Calendar, ExternalLink } from 'lucide-react'
 import { checkWeeklyPaymentStatus, getAdultClasses } from '@/app/actions/adult-education'
 import PaymentLock from '@/components/adult-education/payment-lock'
-import { ClassCommentsSection } from '@/components/comments/ClassCommentsSection'
+import { LiveSessionChat } from '@/components/live-sessions/LiveSessionChat'
+import { LiveStreamPlayer } from '@/components/live-sessions/LiveStreamPlayer'
+import { useRealtimeSubscription } from '@/hooks/useRealtimeSubscription'
 
 export default function AdultLiveClassesPage() {
   const [loading, setLoading] = useState(true)
@@ -16,25 +18,24 @@ export default function AdultLiveClassesPage() {
   const [lockReason, setLockReason] = useState('')
   const [classes, setClasses] = useState<any[]>([])
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const status = await checkWeeklyPaymentStatus()
-        setIsPaid(status.isPaid)
-        if (!status.isPaid) {
-          setLockReason(status.reason || '')
-        } else {
-          const list = await getAdultClasses('LIVE')
-          setClasses(list || [])
-        }
-      } catch (err) {
-        console.error(err)
-      } finally {
-        setLoading(false)
+  const load = useCallback(async () => {
+    try {
+      const status = await checkWeeklyPaymentStatus()
+      setIsPaid(status.isPaid)
+      if (!status.isPaid) {
+        setLockReason(status.reason || '')
+        setClasses([])
+      } else {
+        const list = await getAdultClasses('LIVE')
+        setClasses(list || [])
       }
-    }
-    load()
+    } catch (error) {
+      setIsPaid(false)
+      setLockReason(error instanceof Error ? error.message : 'Live sessions are unavailable.')
+    } finally { setLoading(false) }
   }, [])
+  useEffect(() => { void load() }, [load])
+  useRealtimeSubscription('adult_education_classes', () => { void load() })
 
   return (
     <DashboardLayout role="parent">
@@ -80,7 +81,7 @@ export default function AdultLiveClassesPage() {
                         </div>
                       </div>
 
-                      {cls.url && (
+                      {cls.url && cls.streamStatus !== 'LIVE' && (
                         <a
                           href={cls.url}
                           target="_blank"
@@ -95,13 +96,7 @@ export default function AdultLiveClassesPage() {
                     </div>
                   </Card>
 
-                  {/* Comment Section for Live Session */}
-                  <ClassCommentsSection
-                    resourceType="ADULT_LIVE"
-                    resourceId={cls.id}
-                    title={`Live Room Chat & Q&A — ${cls.title}`}
-                    currentUserRole="PARENT"
-                  />
+                  {cls.streamStatus === 'LIVE' && <><LiveStreamPlayer url={cls.url} title={cls.title} isLive /><LiveSessionChat sessionId={cls.id} /></>}
                 </div>
               ))
             )}

@@ -1,8 +1,8 @@
 import 'server-only'
 
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { school, schoolAdminRoles, user as userTable } from '@/lib/db/schema'
+import { school, schoolAdminRoles, schoolDeletionRequest, user as userTable } from '@/lib/db/schema'
 
 const SCHOOL_RENEWAL_PERIOD_MS = 60 * 24 * 60 * 60 * 1000
 
@@ -21,6 +21,10 @@ export async function getSchoolSubscriptionState(userId: string) {
   if (!schoolId) return null
   const schoolRecord = await db.query.school.findFirst({ where: eq(school.id, schoolId) })
   if (!schoolRecord) throw new Error('Your assigned school could not be found.')
+  const deletionRequest = await db.query.schoolDeletionRequest.findFirst({
+    where: and(eq(schoolDeletionRequest.schoolId, schoolRecord.id), inArray(schoolDeletionRequest.status, ['PENDING', 'PROCESSING', 'FAILED'])),
+    columns: { id: true, status: true },
+  })
 
   const paidAt = schoolRecord.registrationPaidAt || schoolRecord.createdAt
   const dueAt = schoolRecord.registrationDueDate || new Date(paidAt.getTime() + SCHOOL_RENEWAL_PERIOD_MS)
@@ -33,7 +37,9 @@ export async function getSchoolSubscriptionState(userId: string) {
     paymentStatus,
     dueAt,
     daysRemaining: Math.ceil((dueAt.getTime() - now.getTime()) / 86_400_000),
-    locked: paymentStatus !== 'PAID' || dueAt.getTime() <= now.getTime(),
+    locked: Boolean(deletionRequest) || paymentStatus !== 'PAID' || dueAt.getTime() <= now.getTime(),
     lockedForRenewal: paymentStatus === 'PAID' && dueAt.getTime() <= now.getTime(),
+    lockedForDeletion: Boolean(deletionRequest),
+    deletionRequestStatus: deletionRequest?.status || null,
   }
 }

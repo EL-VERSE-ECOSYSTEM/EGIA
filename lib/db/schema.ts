@@ -1530,15 +1530,48 @@ export const adultEducationPayment = pgTable('adult_education_payments', {
 
 export const adultEducationClass = pgTable('adult_education_classes', {
   id: text('id').primaryKey(),
+  schoolId: text('school_id'),
   title: text('title').notNull(),
   description: text('description'),
   type: text('type').notNull(), // VIDEO, LIVE, ASSIGNMENT, SAVED_SESSION
   url: text('url'), // Video URL or meeting URL
+  scheduledAt: timestamp('scheduled_at', { withTimezone: true }),
+  streamStatus: text('stream_status').notNull().default('SCHEDULED'),
   content: text('content'), // Assignment details
   dueDate: timestamp('due_date', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   teacherId: text('teacher_id') // Null/empty means Admin is the teacher
+}, (t) => [
+  foreignKey({ columns: [t.schoolId], foreignColumns: [school.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.teacherId], foreignColumns: [teacher.id] }).onDelete('set null'),
+])
+
+export const schoolDeletionRequest = pgTable('school_deletion_requests', {
+  id: text('id').primaryKey(),
+  schoolId: text('school_id'),
+  schoolName: text('school_name').notNull(),
+  requestedBy: text('requested_by').notNull(),
+  requesterEmail: text('requester_email').notNull(),
+  reason: text('reason').notNull(),
+  previousPaymentStatus: text('previous_payment_status').notNull(),
+  status: text('status').notNull().default('PENDING'),
+  failureReason: text('failure_reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
+
+export const liveSessionMessage = pgTable('live_session_messages', {
+  id: text('id').primaryKey(),
+  liveSessionId: text('live_session_id').notNull(),
+  userId: text('user_id').notNull(),
+  userName: text('user_name').notNull(),
+  userRole: text('user_role').notNull(),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  foreignKey({ columns: [t.liveSessionId], foreignColumns: [adultEducationClass.id] }).onDelete('cascade'),
+  foreignKey({ columns: [t.userId], foreignColumns: [user.id] }).onDelete('cascade'),
+])
 
 export const systemSettings = pgTable('system_settings', {
   id: text('id').primaryKey(),

@@ -7,10 +7,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
-import { Loader2, Video, Plus, Link as LinkIcon } from 'lucide-react'
+import { Loader2, Video, Plus, Link as LinkIcon, Radio } from 'lucide-react'
 import { createAdultClass, getAdultClasses, getCurrentUserRole } from '@/app/actions/adult-education'
+import { setLiveSessionStatus } from '@/app/actions/live-sessions'
 import { toast } from 'sonner'
-import { ClassCommentsSection } from '@/components/comments/ClassCommentsSection'
+import { useRealtimeSubscription } from '@/hooks/useRealtimeSubscription'
+import { LiveSessionChat } from '@/components/live-sessions/LiveSessionChat'
 
 export default function TeacherManageLiveClassesPage() {
   const [loading, setLoading] = useState(true)
@@ -22,13 +24,15 @@ export default function TeacherManageLiveClassesPage() {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [url, setUrl] = useState('')
+  const [classType, setClassType] = useState<'LIVE' | 'WEEKEND_LIVE'>('LIVE')
+  const [scheduledAt, setScheduledAt] = useState('')
 
   const loadData = async () => {
     try {
       const r = await getCurrentUserRole()
       setUserRole(r)
-      const list = await getAdultClasses('LIVE').catch(() => [])
-      setClasses(list || [])
+      const [adult, weekend] = await Promise.all([getAdultClasses('LIVE'), getAdultClasses('WEEKEND_LIVE')])
+      setClasses([...adult, ...weekend])
     } catch (err) {
       console.error(err)
     } finally {
@@ -39,6 +43,7 @@ export default function TeacherManageLiveClassesPage() {
   useEffect(() => {
     loadData()
   }, [])
+  useRealtimeSubscription('adult_education_classes', () => { void loadData() })
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -49,13 +54,15 @@ export default function TeacherManageLiveClassesPage() {
       await createAdultClass({
         title,
         description,
-        type: 'LIVE',
+        type: classType,
         url,
+        scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
       })
       toast.success('Adult Education Live Class scheduled successfully!')
       setTitle('')
       setDescription('')
       setUrl('')
+      setScheduledAt('')
       await loadData()
     } catch (err: any) {
       toast.error(err.message || 'Failed to schedule live class')
@@ -83,6 +90,18 @@ export default function TeacherManageLiveClassesPage() {
             </CardHeader>
             <CardContent className="p-8">
               <form onSubmit={handleSubmit} className="space-y-4">
+                <div className="space-y-1">
+                  <Label htmlFor="live-class-type" className="text-[10px] font-black uppercase text-slate-400 tracking-widest ml-1">Audience</Label>
+                  <select id="live-class-type" value={classType} onChange={(event) => setClassType(event.target.value as 'LIVE' | 'WEEKEND_LIVE')} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm">
+                    <option value="LIVE">Adult Education</option><option value="WEEKEND_LIVE">Student weekend class</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="live-class-time" className="text-[10px] font-black uppercase text-slate-400 tracking-widest ml-1">Start time (optional)</Label>
+                  <Input id="live-class-time" type="datetime-local" value={scheduledAt} onChange={(event) => setScheduledAt(event.target.value)} className="h-11 rounded-xl border-slate-200" />
+                </div>
+
                 <div className="space-y-1">
                   <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest ml-1">Session Title</Label>
                   <Input
@@ -146,10 +165,11 @@ export default function TeacherManageLiveClassesPage() {
                     <Card className="border-none shadow-xl shadow-slate-100 rounded-3xl bg-white p-6">
                       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                         <div className="space-y-2 flex-1">
-                          <Badge className="bg-red-100 text-red-800 border-none font-black text-[9px] tracking-wide rounded uppercase px-2 py-0.5">
-                            LIVE ROOM
+                          <Badge className={`${cls.streamStatus === 'LIVE' ? 'bg-red-100 text-red-800' : 'bg-indigo-100 text-indigo-800'} border-none font-black text-[9px] tracking-wide rounded uppercase px-2 py-0.5`}>
+                            {cls.streamStatus === 'LIVE' ? 'LIVE NOW' : cls.type === 'WEEKEND_LIVE' ? 'WEEKEND CLASS' : 'SCHEDULED'}
                           </Badge>
                           <h4 className="font-black text-slate-900 leading-snug">{cls.title}</h4>
+                          {cls.scheduledAt && <p className="text-xs text-slate-500">Starts {new Date(cls.scheduledAt).toLocaleString()}</p>}
                           <p className="text-slate-500 text-xs font-semibold leading-relaxed">{cls.description}</p>
                         </div>
 
@@ -165,16 +185,16 @@ export default function TeacherManageLiveClassesPage() {
                             </Button>
                           </a>
                         )}
+                        <button type="button" onClick={async () => {
+                          try { await setLiveSessionStatus(cls.id, cls.streamStatus === 'LIVE' ? 'ENDED' : 'LIVE'); toast.success(cls.streamStatus === 'LIVE' ? 'Stream ended.' : 'You are live.'); await loadData() }
+                          catch (error) { toast.error(error instanceof Error ? error.message : 'Could not update stream status.') }
+                        }} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 text-xs font-bold">
+                          <Radio className="size-4" />{cls.streamStatus === 'LIVE' ? 'End stream' : 'Go live'}
+                        </button>
                       </div>
                     </Card>
 
-                    {/* Teacher Live Room Comments */}
-                    <ClassCommentsSection
-                      resourceType="ADULT_LIVE"
-                      resourceId={cls.id}
-                      title={`Live Session Q&A — ${cls.title}`}
-                      currentUserRole="TEACHER"
-                    />
+                    {cls.streamStatus === 'LIVE' && <LiveSessionChat sessionId={cls.id} />}
                   </div>
                 ))}
               </div>
