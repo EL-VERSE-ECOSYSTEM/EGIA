@@ -1,268 +1,187 @@
 'use client'
 
-import React, { useState } from 'react'
-import DashboardLayout from '@/components/layout/dashboard-layout'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { registerSchoolMembersInBulk, retrySchoolRegistrationBatchPaymentAction } from '@/app/actions/school-bulk-registration'
-import { toast } from 'sonner'
+import { useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { generateReactHelpers } from '@uploadthing/react'
+import type { OurFileRouter } from '@/app/api/uploadthing/core'
+import {
+  ArrowLeft, BriefcaseBusiness, Check, ChevronLeft, ChevronRight, GraduationCap,
+  LoaderCircle, Plus, ShieldCheck, Trash2, Upload, Users, Wallet,
+} from 'lucide-react'
+import DashboardLayout from '@/components/layout/dashboard-layout'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Label } from '@/components/ui/label'
+import { toast } from 'sonner'
+import { registerSchoolMembersInBulk, retrySchoolRegistrationBatchPaymentAction } from '@/app/actions/school-bulk-registration'
 
-const initialStudents = `[
-  {
-    "firstName": "Ada",
-    "middleName": "",
-    "lastName": "Okafor",
-    "gender": "Female",
-    "email": "ada@example.com",
-    "class": "JSS1",
-    "department": "Science",
-    "dateOfBirth": "2012-04-15",
-    "dateOfResumption": "2026-09-01",
-    "academicSession": "2026/2027",
-    "term": "First Term",
-    "subjectsDone": ["English Language", "Mathematics"],
-    "parentEmail": "parent@example.com",
-    "profileImage": ""
-  }
-]`
-
-const initialTeachers = `[
-  {
-    "firstName": "Tunde",
-    "lastName": "Adebayo",
-    "gender": "Male",
-    "email": "tunde@example.com",
-    "phoneNumber": "08012345678",
-    "type": "FULL_TIME",
-    "resumptionDate": "2026-09-01",
-    "resumptionTime": "08:00",
-    "bio": "Experienced Mathematics educator.",
-    "department": "Science",
-    "qualification": "B.Ed",
-    "specialization": "Mathematics",
-    "handlingClasses": ["JSS1"],
-    "teachingSubjects": ["Mathematics"],
-    "presentDays": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
-    "profileImage": "",
-    "applicationLetterUrl": "",
-    "cvUrl": ""
-  }
-]`
-
-const initialParents = `[
-  {
-    "firstName": "Ngozi",
-    "lastName": "Okafor",
-    "gender": "Female",
-    "email": "parent@example.com",
-    "phoneNumber": "08012345678",
-    "occupation": "Accountant",
-    "address": "",
-    "wardAdmissionNumbers": [],
-    "profileImage": ""
-  }
-]`
-
-const initialAdmins = `[
-  {
-    "firstName": "Ibrahim",
-    "lastName": "Bello",
-    "email": "ibrahim@example.com",
-    "adminLevel": "VICE_PRINCIPAL_ACADEMICS"
-  }
-]`
-
+type RoleKey = 'students' | 'teachers' | 'parents' | 'admins'
+type RegistrationRecord = Record<string, unknown>
 type RegistrationResult = {
-  batchId: string | null
-  checkoutUrl: string | null
-  paymentInitializationFailed: boolean
-  admissionNumbers: string[]
-  staffCodes: string[]
-  studentCount: number
-  teacherCount: number
-  parentCount: number
-  adminCount: number
-  totalAmount: number
-  emailDeliveryFailures: string[]
+  batchId: string | null; checkoutUrl: string | null; paymentInitializationFailed: boolean
+  admissionNumbers: string[]; staffCodes: string[]; studentCount: number; teacherCount: number
+  parentCount: number; adminCount: number; totalAmount: number; emailDeliveryFailures: string[]
+}
+type FieldConfig = { name: string; label: string; kind?: 'select' | 'date' | 'textarea' | 'list' | 'checkbox'; required?: boolean; options?: string[]; placeholder?: string }
+
+const { useUploadThing } = generateReactHelpers<OurFileRouter>()
+const ROLE_CONFIG: Record<RoleKey, { label: string; singular: string; icon: typeof Users; fields: FieldConfig[] }> = {
+  students: { label: 'Students', singular: 'student', icon: GraduationCap, fields: [
+    { name: 'firstName', label: 'First name', required: true }, { name: 'middleName', label: 'Middle name' }, { name: 'lastName', label: 'Last name', required: true },
+    { name: 'gender', label: 'Gender', kind: 'select', required: true, options: ['Male', 'Female'] }, { name: 'email', label: 'Email address', required: true },
+    { name: 'class', label: 'Class', kind: 'select', required: true, options: ['Primary 3', 'Primary 4', 'Primary 5', 'Primary 6', 'Basic 5', 'Basic 6', 'JSS1', 'JSS2', 'JSS3', 'SSS1', 'SSS2', 'SSS3'] },
+    { name: 'department', label: 'Department' }, { name: 'dateOfBirth', label: 'Date of birth', kind: 'date', required: true }, { name: 'dateOfResumption', label: 'Resumption date', kind: 'date', required: true },
+    { name: 'academicSession', label: 'Academic session', required: true, placeholder: '2026/2027' }, { name: 'term', label: 'Term', kind: 'select', required: true, options: ['First Term', 'Second Term', 'Third Term'] },
+    { name: 'subjectsDone', label: 'Subjects', kind: 'list', required: true, placeholder: 'Mathematics, English, Basic Science' }, { name: 'parentEmail', label: 'Parent email', placeholder: 'Must belong to a parent in this batch' },
+  ] },
+  teachers: { label: 'Teachers', singular: 'teacher', icon: BriefcaseBusiness, fields: [
+    { name: 'firstName', label: 'First name', required: true }, { name: 'lastName', label: 'Last name', required: true }, { name: 'gender', label: 'Gender', kind: 'select', required: true, options: ['Male', 'Female'] },
+    { name: 'email', label: 'Email address', required: true }, { name: 'phoneNumber', label: 'Phone number', required: true }, { name: 'type', label: 'Employment type', kind: 'select', options: ['FULL_TIME', 'PART_TIME'] },
+    { name: 'resumptionDate', label: 'Resumption date', kind: 'date' }, { name: 'resumptionTime', label: 'Resumption time' }, { name: 'department', label: 'Department' },
+    { name: 'qualification', label: 'Qualification' }, { name: 'specialization', label: 'Specialization' }, { name: 'handlingClasses', label: 'Classes handled', kind: 'list', placeholder: 'JSS1, JSS2' },
+    { name: 'teachingSubjects', label: 'Teaching subjects', kind: 'list', placeholder: 'Mathematics, Physics' }, { name: 'presentDays', label: 'Working days', kind: 'list', placeholder: 'Monday, Tuesday, Wednesday' },
+    { name: 'bio', label: 'Short bio', kind: 'textarea' }, { name: 'applicationLetterUrl', label: 'Application letter URL' }, { name: 'cvUrl', label: 'CV URL' },
+    { name: 'isAlsoParent', label: 'This teacher is also a parent', kind: 'checkbox' }, { name: 'wardAdmissionNumber', label: 'Ward admission number' },
+  ] },
+  parents: { label: 'Parents', singular: 'parent or guardian', icon: Users, fields: [
+    { name: 'firstName', label: 'First name', required: true }, { name: 'lastName', label: 'Last name', required: true }, { name: 'gender', label: 'Gender', kind: 'select', required: true, options: ['Male', 'Female'] },
+    { name: 'email', label: 'Email address', required: true }, { name: 'phoneNumber', label: 'Phone number', required: true }, { name: 'occupation', label: 'Occupation', required: true },
+    { name: 'address', label: 'Home address' }, { name: 'wardAdmissionNumbers', label: 'Ward admission numbers', kind: 'list', placeholder: 'Existing admission numbers, separated by commas' },
+  ] },
+  admins: { label: 'Administrators', singular: 'administrator', icon: ShieldCheck, fields: [
+    { name: 'firstName', label: 'First name', required: true }, { name: 'lastName', label: 'Last name', required: true }, { name: 'email', label: 'Email address', required: true },
+    { name: 'adminLevel', label: 'Access level', kind: 'select', required: true, options: ['VICE_PRINCIPAL_ACADEMICS', 'VICE_PRINCIPAL_ADMIN', 'HOD_SCIENCE', 'HOD_ARTS', 'HOD_COMMERCIAL'] },
+  ] },
 }
 
-function parseRecords(value: string, label: string) {
-  const parsed: unknown = JSON.parse(value)
-  if (!Array.isArray(parsed)) throw new Error(`${label} must be a JSON array.`)
-  return parsed
+const emptyRecords = (): Record<RoleKey, RegistrationRecord[]> => ({ students: [], teachers: [], parents: [], admins: [] })
+const displayName = (record: RegistrationRecord) => [record.firstName, record.middleName, record.lastName].filter(Boolean).join(' ') || 'New record'
+
+function PassportPhoto({ value, onChange }: { value: string; onChange: (url: string) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [progress, setProgress] = useState(0)
+  const { startUpload, isUploading } = useUploadThing('receiptUploader', {
+    onUploadProgress: setProgress,
+    onUploadError: (error) => { toast.error(error.message || 'Photo upload failed.') },
+  })
+  const upload = async (file?: File) => {
+    if (!file) return
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { toast.error('Choose a JPG, PNG, or WebP passport photo.'); return }
+    if (file.size > 4 * 1024 * 1024) { toast.error('Choose a photo smaller than 4 MB.'); return }
+    try {
+      const uploaded = await startUpload([file])
+      const url = uploaded?.[0]?.ufsUrl ?? uploaded?.[0]?.url
+      if (!url || !url.startsWith('https://')) throw new Error('The photo upload did not return a secure URL.')
+      onChange(url)
+      toast.success('Passport photo added.')
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Photo upload failed.') }
+    finally { if (inputRef.current) inputRef.current.value = '' }
+  }
+  return <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center">
+    <div className="flex size-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">{value ? <img src={value} alt="Passport photo preview" className="size-full object-cover" /> : <Users className="size-8 text-slate-300" />}</div>
+    <div className="min-w-0 flex-1"><p className="text-sm font-semibold text-slate-900">Passport photograph <span className="text-rose-600">*</span></p><p className="mt-1 text-xs leading-5 text-slate-500">Use a clear JPG, PNG, or WebP portrait up to 4 MB.</p>
+      <input ref={inputRef} type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => void upload(event.target.files?.[0])} />
+      <Button type="button" variant="outline" disabled={isUploading} onClick={() => inputRef.current?.click()} className="mt-3 gap-2">{isUploading ? <><LoaderCircle className="size-4 animate-spin" />Uploading {Math.round(progress)}%</> : <><Upload className="size-4" />{value ? 'Change photo' : 'Add passport photo'}</>}</Button>
+    </div>
+  </div>
 }
 
 export default function BulkRegistrationPage() {
   const router = useRouter()
-  const [students, setStudents] = useState('[]')
-  const [teachers, setTeachers] = useState('[]')
-  const [parents, setParents] = useState('[]')
-  const [admins, setAdmins] = useState('[]')
+  const [activeRole, setActiveRole] = useState<RoleKey>('students')
+  const [records, setRecords] = useState<Record<RoleKey, RegistrationRecord[]>>(emptyRecords)
+  const [draft, setDraft] = useState<RegistrationRecord>({ type: 'FULL_TIME', isAlsoParent: false })
+  const [editing, setEditing] = useState<{ role: RoleKey; index: number } | null>(null)
+  const [flipping, setFlipping] = useState(false)
   const [loading, setLoading] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [result, setResult] = useState<RegistrationResult | null>(null)
+  const totalRecords = useMemo(() => Object.values(records).reduce((sum, items) => sum + items.length, 0), [records])
+  const config = ROLE_CONFIG[activeRole]
 
-  const handleSubmit = async () => {
-    setLoading(true)
-    setResult(null)
-    try {
-      const response = await registerSchoolMembersInBulk({
-        students: parseRecords(students, 'Students'),
-        teachers: parseRecords(teachers, 'Teachers'),
-        parents: parseRecords(parents, 'Parents'),
-        admins: parseRecords(admins, 'Administrators'),
-      })
-      setResult(response)
-      setStudents('[]')
-      setTeachers('[]')
-      setParents('[]')
-      setAdmins('[]')
-      if (response.checkoutUrl) {
-        window.location.assign(response.checkoutUrl)
-        return
-      }
-      if (response.paymentInitializationFailed) {
-        toast.error('Profiles were created, but checkout could not start. Retry the registration payment below.')
-      } else {
-        toast.success('School members registered successfully.')
-      }
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Bulk registration could not be completed.')
-    } finally {
-      setLoading(false)
+  const updateDraft = (name: string, value: unknown) => setDraft((current) => ({ ...current, [name]: value }))
+  const completePerson = () => {
+    const missing = config.fields.filter((field) => field.required && !String(draft[field.name] ?? '').trim())
+    if (missing.length) { toast.error(`Complete: ${missing.map((field) => field.label).join(', ')}.`); return }
+    if (!String(draft.profileImage ?? '')) { toast.error('Add a passport photograph before continuing.'); return }
+    if (draft.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(draft.email).trim())) { toast.error('Enter a valid email address.'); return }
+    if (totalRecords >= 100 && !editing) { toast.error('A registration batch can contain up to 100 people.'); return }
+    const person = { ...draft, email: String(draft.email ?? '').trim().toLowerCase() }
+    if (editing) {
+      setRecords((current) => ({ ...current, [editing.role]: current[editing.role].map((item, index) => index === editing.index ? person : item) }))
+      setEditing(null)
+      setDraft({ type: 'FULL_TIME', isAlsoParent: false })
+      toast.success('Registration updated in the batch.')
+      return
     }
+    setRecords((current) => ({ ...current, [activeRole]: [...current[activeRole], person] }))
+    setFlipping(true)
+    window.setTimeout(() => { setDraft({ type: 'FULL_TIME', isAlsoParent: false }); setFlipping(false) }, 450)
+    toast.success(`${displayName(person)} added. Continue with the next person.`)
   }
 
-  const handleRetryPayment = async () => {
+  const removePerson = (role: RoleKey, index: number) => setRecords((current) => ({ ...current, [role]: current[role].filter((_, itemIndex) => itemIndex !== index) }))
+  const editPerson = (role: RoleKey, index: number) => {
+    setActiveRole(role); setEditing({ role, index }); setDraft({ ...records[role][index] });
+    document.getElementById('person-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  const changeRole = (role: RoleKey) => { if (editing) return; setActiveRole(role); setDraft({ type: 'FULL_TIME', isAlsoParent: false }) }
+
+  const startRegistration = async () => {
+    if (loading || totalRecords === 0) return
+    setLoading(true); setResult(null)
+    try {
+      const response = await registerSchoolMembersInBulk(records)
+      setResult(response); setRecords(emptyRecords()); setDraft({ type: 'FULL_TIME', isAlsoParent: false })
+      if (response.checkoutUrl) window.location.assign(response.checkoutUrl)
+      else if (response.paymentInitializationFailed) toast.error('Accounts are ready, but student checkout could not start. Retry payment below.')
+      else toast.success('School accounts registered.')
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Registration could not be completed.') }
+    finally { setLoading(false) }
+  }
+  const retryPayment = async () => {
     if (!result?.batchId) return
     setRetrying(true)
-    try {
-      const response = await retrySchoolRegistrationBatchPaymentAction(result.batchId)
-      window.location.assign(response.checkoutUrl)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Payment could not be started.')
-    } finally {
-      setRetrying(false)
-    }
+    try { const response = await retrySchoolRegistrationBatchPaymentAction(result.batchId); window.location.assign(response.checkoutUrl) }
+    catch (error) { toast.error(error instanceof Error ? error.message : 'Payment could not be started.') }
+    finally { setRetrying(false) }
   }
 
-  return (
-    <DashboardLayout role="admin">
-      <main className="mx-auto max-w-6xl space-y-8 p-4 sm:p-8">
-        <header>
-          <h1 className="text-3xl font-black text-slate-900">Bulk school registration</h1>
-          <p className="mt-2 max-w-3xl text-sm text-slate-600">
-            Register students, teachers, parents, and co-administrators together. Submit a JSON array for each group; all required profile and account fields are validated on the server. Use hosted image URLs rather than embedding image data.
-            Each student registration is ₦2,000 plus ₦161.25 processing (₦2,161.25 total). Student fees are charged together in one checkout.
-          </p>
-        </header>
+  return <DashboardLayout role="admin"><main className="mx-auto max-w-6xl space-y-7 px-4 py-6 sm:px-8 sm:py-9">
+    <button type="button" onClick={() => router.back()} className="inline-flex items-center gap-2 text-sm font-semibold text-slate-500 transition hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"><ArrowLeft className="size-4" /> Back to school directory</button>
+    <header className="grid gap-6 rounded-3xl bg-[#172f63] p-6 text-white sm:grid-cols-[1fr_auto] sm:items-end sm:p-9">
+      <div className="max-w-2xl"><div className="mb-4 flex size-11 items-center justify-center rounded-2xl bg-white/10 text-emerald-300"><Users className="size-5" /></div><h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Register people, one at a time</h1><p className="mt-3 max-w-xl text-sm leading-6 text-blue-100 sm:text-base">Add each person’s details and passport photo, then review everyone together. Accounts are created as one batch when you register all.</p></div>
+      <div className="flex items-center gap-3 rounded-2xl border border-white/15 bg-white/10 px-4 py-3"><Users className="size-5 text-emerald-300" /><div><p className="text-2xl font-semibold tabular-nums">{totalRecords}<span className="text-sm font-medium text-blue-100"> / 100</span></p><p className="text-xs text-blue-100">people ready</p></div></div>
+    </header>
+    <section aria-label="Registration information" className="grid gap-3 sm:grid-cols-3">
+      <div className="flex gap-3 rounded-2xl border border-slate-200 bg-white p-4"><Check className="mt-0.5 size-5 shrink-0 text-emerald-700" /><p className="text-sm leading-5 text-slate-600">Every person needs a passport photograph. Account details are checked securely on the server.</p></div>
+      <div className="flex gap-3 rounded-2xl border border-slate-200 bg-white p-4"><Wallet className="mt-0.5 size-5 shrink-0 text-indigo-700" /><p className="text-sm leading-5 text-slate-600">Student registration costs ₦2,161.25 each. Student fees are paid together at checkout.</p></div>
+      <div className="flex gap-3 rounded-2xl border border-slate-200 bg-white p-4"><ShieldCheck className="mt-0.5 size-5 shrink-0 text-amber-700" /><p className="text-sm leading-5 text-slate-600">People in your batch receive a temporary password by email and change it at first sign-in.</p></div>
+    </section>
 
-        <div className="grid gap-6 lg:grid-cols-2">
-          <Card>
-            <CardHeader>
-              <CardTitle>Students and pupils</CardTitle>
-              <p className="text-sm text-slate-500">Required fields include names, gender, email, class, dates, academic session, term, subjects, and a parent email selected from this batch. Admission numbers and temporary passwords are generated automatically.</p>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <Label htmlFor="students-json">Student records (JSON)</Label>
-              <textarea id="students-json" value={students} onChange={(event) => setStudents(event.target.value)} rows={18} spellCheck={false} className="w-full rounded-xl border bg-background p-3 font-mono text-xs" />
-              <details className="text-xs text-slate-500">
-                <summary className="cursor-pointer font-semibold">View a student record example</summary>
-                <pre className="mt-2 overflow-x-auto rounded-lg bg-muted p-3">{initialStudents}</pre>
-              </details>
-            </CardContent>
-          </Card>
+    <div id="person-form" className="grid scroll-mt-6 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <Card className="overflow-hidden rounded-3xl border-slate-200 shadow-sm [perspective:1200px]"><div className="border-b border-slate-100 px-5 py-5 sm:px-7"><div className="flex items-center justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-indigo-700">{editing ? 'Edit batch entry' : `Person ${totalRecords + 1}`}</p><h2 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">{editing ? `Update ${ROLE_CONFIG[editing.role].singular}` : 'Add a person'}</h2></div><span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">{totalRecords} added</span></div>
+        {!editing && <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">{(Object.keys(ROLE_CONFIG) as RoleKey[]).map((key) => { const Icon = ROLE_CONFIG[key].icon; return <button type="button" key={key} onClick={() => changeRole(key)} className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border px-2 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${activeRole === key ? 'border-indigo-700 bg-indigo-50 text-indigo-800' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}><Icon className="size-4" />{ROLE_CONFIG[key].label}</button> })}</div>}
+      </div><CardContent className={`space-y-6 p-5 transition-transform duration-500 motion-reduce:transition-none sm:p-7 ${flipping ? '[transform:rotateY(180deg)]' : '[transform:rotateY(0deg)]'}`}>
+        <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">{config.fields.map((field) => <div key={field.name} className={field.kind === 'textarea' ? 'sm:col-span-2' : ''}>
+          {field.kind === 'checkbox' ? <label className="flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 px-3 text-sm text-slate-700"><input type="checkbox" checked={Boolean(draft[field.name])} onChange={(event) => updateDraft(field.name, event.target.checked)} className="size-4 accent-indigo-700" />{field.label}</label> : <><Label htmlFor={`field-${field.name}`} className="mb-1.5 block text-sm font-medium text-slate-700">{field.label}{field.required && <span className="ml-1 text-rose-600">*</span>}</Label>
+            {field.kind === 'select' ? <select id={`field-${field.name}`} required={field.required} value={String(draft[field.name] ?? (field.name === 'type' ? 'FULL_TIME' : ''))} onChange={(event) => updateDraft(field.name, event.target.value)} className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"><option value="">Select {field.label.toLowerCase()}</option>{field.options?.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}</select>
+              : field.kind === 'textarea' ? <textarea id={`field-${field.name}`} value={String(draft[field.name] ?? '')} onChange={(event) => updateDraft(field.name, event.target.value)} rows={3} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-indigo-600" />
+                : <input id={`field-${field.name}`} required={field.required} type={field.kind === 'date' ? 'date' : field.name === 'email' ? 'email' : 'text'} value={field.kind === 'list' ? Array.isArray(draft[field.name]) ? (draft[field.name] as string[]).join(', ') : '' : String(draft[field.name] ?? '')} onChange={(event) => updateDraft(field.name, field.kind === 'list' ? event.target.value.split(',').map((item) => item.trim()).filter(Boolean) : event.target.value)} placeholder={field.placeholder} className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm outline-none placeholder:text-slate-400 focus-visible:ring-2 focus-visible:ring-indigo-600" />}</>}
+        </div>)}</div>
+        <PassportPhoto value={String(draft.profileImage ?? '')} onChange={(url) => updateDraft('profileImage', url)} />
+        {activeRole === 'students' && <p className="rounded-xl bg-indigo-50 px-4 py-3 text-xs leading-5 text-indigo-900">Add the parent to this batch too, then enter the same parent email here. You can add people in any order.</p>}
+        <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-between"><Button type="button" variant="ghost" disabled={!editing} onClick={() => { setEditing(null); setDraft({ type: 'FULL_TIME', isAlsoParent: false }) }} className="gap-2">{editing && <><ChevronLeft className="size-4" />Cancel edit</>}</Button><Button type="button" onClick={completePerson} disabled={flipping} className="min-h-11 gap-2 bg-[#172f63] px-5 text-white hover:bg-[#203e7d]">{editing ? <><Check className="size-4" />Save changes</> : <>Add person to batch<ChevronRight className="size-4" /></>}</Button></div>
+      </CardContent></Card>
 
-          <div className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Teachers</CardTitle>
-                <p className="text-sm text-slate-500">Add staff profile, employment, department, class, subject, and account details. Staff IDs and temporary passwords are generated automatically.</p>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <Label htmlFor="teachers-json">Teacher records (JSON)</Label>
-                <textarea id="teachers-json" value={teachers} onChange={(event) => setTeachers(event.target.value)} rows={14} spellCheck={false} className="w-full rounded-xl border bg-background p-3 font-mono text-xs" />
-                <details className="text-xs text-slate-500">
-                  <summary className="cursor-pointer font-semibold">View a teacher record example</summary>
-                  <pre className="mt-2 overflow-x-auto rounded-lg bg-muted p-3">{initialTeachers}</pre>
-                </details>
-              </CardContent>
-            </Card>
+      <Card className="h-fit rounded-3xl border-slate-200 shadow-sm"><div className="flex items-center justify-between border-b border-slate-100 px-5 py-5"><div><h2 className="font-semibold text-slate-900">Batch list</h2><p className="mt-1 text-xs text-slate-500">Review or edit before registering</p></div><span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-800">{totalRecords}/100</span></div>
+        <CardContent className="p-3"><div className="max-h-[480px] space-y-2 overflow-y-auto">{(Object.keys(ROLE_CONFIG) as RoleKey[]).flatMap((role) => records[role].map((record, index) => { const Icon = ROLE_CONFIG[role].icon; return <div key={`${role}-${String(record.email)}-${index}`} className="flex items-center gap-3 rounded-xl border border-slate-100 p-3"><img src={String(record.profileImage)} alt="" className="size-11 shrink-0 rounded-full bg-slate-100 object-cover" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-slate-900">{displayName(record)}</p><p className="truncate text-xs text-slate-500">{ROLE_CONFIG[role].singular} · {String(record.email)}</p></div><Icon className="size-4 shrink-0 text-slate-400" /><button type="button" onClick={() => editPerson(role, index)} aria-label={`Edit ${displayName(record)}`} className="rounded-lg p-2 text-indigo-700 hover:bg-indigo-50">Edit</button><button type="button" onClick={() => removePerson(role, index)} aria-label={`Remove ${displayName(record)}`} className="rounded-lg p-2 text-rose-600 hover:bg-rose-50"><Trash2 className="size-4" /></button></div> }))}
+          {totalRecords === 0 && <div className="rounded-2xl border border-dashed border-slate-200 px-4 py-9 text-center"><div className="mx-auto flex size-10 items-center justify-center rounded-full bg-slate-100 text-slate-500"><Plus className="size-5" /></div><p className="mt-3 text-sm font-medium text-slate-800">Your batch is empty</p><p className="mt-1 text-xs leading-5 text-slate-500">Add each person here as you complete their details and photo.</p></div>}
+        </div>{totalRecords > 0 && <Button type="button" onClick={startRegistration} disabled={loading} className="mt-4 min-h-12 w-full gap-2 bg-[#172f63] text-white hover:bg-[#203e7d]">{loading ? <><LoaderCircle className="size-4 animate-spin" />Registering batch…</> : <><Check className="size-4" />Register all ({totalRecords})</>}</Button>}
+        <p className="px-2 pb-1 pt-3 text-center text-[11px] leading-4 text-slate-500">All people are submitted together. Review the list before registering.</p></CardContent></Card>
+    </div>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Parents and guardians</CardTitle>
-                <p className="text-sm text-slate-500">Each parent must be linked to at least one ward in this school. Use existing admission numbers or link a new student row with parentEmail.</p>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <Label htmlFor="parents-json">Parent records (JSON)</Label>
-                <textarea id="parents-json" value={parents} onChange={(event) => setParents(event.target.value)} rows={10} spellCheck={false} className="w-full rounded-xl border bg-background p-3 font-mono text-xs" />
-                <details className="text-xs text-slate-500">
-                  <summary className="cursor-pointer font-semibold">View a parent record example</summary>
-                  <pre className="mt-2 overflow-x-auto rounded-lg bg-muted p-3">{initialParents}</pre>
-                </details>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Other school administrators</CardTitle>
-            <p className="text-sm text-slate-500">Available to the Primary Administrator. Choose an approved co-administrator level; temporary passwords are generated and emailed.</p>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <Label htmlFor="admins-json">Administrator records (JSON)</Label>
-            <textarea id="admins-json" value={admins} onChange={(event) => setAdmins(event.target.value)} rows={8} spellCheck={false} className="w-full rounded-xl border bg-background p-3 font-mono text-xs" />
-            <details className="text-xs text-slate-500">
-              <summary className="cursor-pointer font-semibold">View an administrator record example</summary>
-              <pre className="mt-2 overflow-x-auto rounded-lg bg-muted p-3">{initialAdmins}</pre>
-            </details>
-          </CardContent>
-        </Card>
-
-        <Card className="border-amber-200 bg-amber-50/60">
-          <CardContent className="space-y-3 p-5 text-sm text-amber-950">
-            <p className="font-bold">Temporary passwords are generated automatically.</p>
-            <p>Each account receives a unique temporary password by official email and is required to change it at first sign-in. No password is included in this form or saved in the registration batch.</p>
-            <p>Maximum batch size: 100 records. Each email must be unique and not already registered. Generated IDs use this school’s registration code prefix.</p>
-          </CardContent>
-        </Card>
-
-        {result && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Registration summary</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p>{result.studentCount} students/pupils · {result.teacherCount} teachers · {result.parentCount} parents/guardians · {result.adminCount} co-administrators</p>
-              {result.emailDeliveryFailures.length > 0 && (
-                <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800">
-                  Welcome emails could not be delivered to: {result.emailDeliveryFailures.join(', ')}. Contact support before these users attempt to sign in.
-                </p>
-              )}
-              {result.admissionNumbers.length > 0 && <p className="break-all text-sm"><strong>Admission numbers:</strong> {result.admissionNumbers.join(', ')}</p>}
-              {result.staffCodes.length > 0 && <p className="break-all text-sm"><strong>Staff IDs:</strong> {result.staffCodes.join(', ')}</p>}
-              {result.totalAmount > 0 && <p><strong>Total registration payment:</strong> ₦{result.totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>}
-              {result.paymentInitializationFailed && result.batchId && (
-                <Button onClick={handleRetryPayment} disabled={retrying}>
-                  {retrying ? 'Starting checkout…' : 'Retry student registration payment'}
-                </Button>
-              )}
-              {result.studentCount === 0 && <Button variant="outline" onClick={() => router.push('/dashboard/admin/users/teachers/list')}>Open school directory</Button>}
-            </CardContent>
-          </Card>
-        )}
-
-        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <Button variant="outline" onClick={() => router.back()}>Cancel</Button>
-          <Button onClick={handleSubmit} disabled={loading} className="bg-amber-600 text-white hover:bg-amber-700">
-            {loading ? 'Registering…' : 'Register school members'}
-          </Button>
-        </div>
-      </main>
-    </DashboardLayout>
-  )
+    {result && <Card className="rounded-2xl border-emerald-200 bg-emerald-50/60"><CardContent className="space-y-3 p-5"><h2 className="font-semibold text-emerald-950">Registration complete</h2><p className="text-sm text-emerald-900">{result.studentCount} students, {result.teacherCount} teachers, {result.parentCount} parents, and {result.adminCount} administrators created.</p>{result.emailDeliveryFailures.length > 0 && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">Welcome emails failed for: {result.emailDeliveryFailures.join(', ')}. These users need a password reset before signing in.</p>}{result.admissionNumbers.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Admission numbers:</strong> {result.admissionNumbers.join(', ')}</p>}{result.staffCodes.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Staff IDs:</strong> {result.staffCodes.join(', ')}</p>}{result.totalAmount > 0 && <p className="text-sm text-slate-700"><strong>Registration total:</strong> ₦{result.totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</p>}{result.paymentInitializationFailed && result.batchId && <Button onClick={retryPayment} disabled={retrying}>{retrying ? <><LoaderCircle className="mr-2 size-4 animate-spin" />Starting checkout</> : 'Retry student payment'}</Button>}</CardContent></Card>}
+    <footer className="border-t border-slate-200 pt-5 text-xs leading-5 text-slate-500">{totalRecords === 0 ? 'Add at least one person to prepare a registration batch.' : `${totalRecords} ${totalRecords === 1 ? 'person' : 'people'} will be validated and registered together.`}</footer>
+  </main></DashboardLayout>
 }

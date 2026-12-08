@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/utils/supabase/middleware'
 import { isPublicRoute } from '@/lib/public-routes'
 import { handleReadOnlyGuard } from '@/lib/read-only-guard'
+import { getTrustedClientIp } from '@/lib/auth/trusted-client-ip'
 
 interface RateLimitInfo {
   count: number
@@ -24,17 +25,12 @@ function withSecurityHeaders(res: NextResponse) {
 }
 
 /**
- * Resolve a stable client key for rate limiting. A raw `x-forwarded-for` header
- * can contain a comma separated chain and is client-spoofable when the app is
- * not behind a trusted proxy, so always take the first hop and normalise it.
+ * Use a platform-provided address only. x-forwarded-for can be supplied by the
+ * caller and is not safe to use as a rate-limit identity.
  */
-function getClientIp(request: NextRequest) {
+function getClientIp(request: NextRequest): string | null {
   const requestWithIp = request as NextRequest & { ip?: string }
-  const candidate = requestWithIp.ip
-    || request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-    || request.headers.get('x-real-ip')?.trim()
-    || '127.0.0.1'
-  return candidate.replace(/[^a-fA-F0-9:.]/g, '').slice(0, 64) || '127.0.0.1'
+  return requestWithIp.ip || getTrustedClientIp(request.headers)
 }
 
 function pruneRateLimitMap(now: number) {
@@ -76,13 +72,14 @@ export async function proxy(request: NextRequest) {
   const windowMs = isAuthRoute ? (5 * 60 * 1000) : WINDOW_MS
 
   const now = Date.now()
-  if (!isServerAction) pruneRateLimitMap(now)
+  const canRateLimitByIp = !isServerAction && !!ip
+  if (canRateLimitByIp) pruneRateLimitMap(now)
   const rateLimitKey = `${ip}:${isAuthRoute ? 'auth-api' : 'general'}`
-  const rateLimitInfo = isServerAction ? undefined : rateLimitMap.get(rateLimitKey)
+  const rateLimitInfo = canRateLimitByIp ? rateLimitMap.get(rateLimitKey) : undefined
 
-  if (!isServerAction && !rateLimitInfo) {
+  if (canRateLimitByIp && !rateLimitInfo) {
     rateLimitMap.set(rateLimitKey, { count: 1, resetTime: now + windowMs })
-  } else if (!isServerAction && rateLimitInfo) {
+  } else if (canRateLimitByIp && rateLimitInfo) {
     if (now > rateLimitInfo.resetTime) {
       rateLimitMap.set(rateLimitKey, { count: 1, resetTime: now + windowMs })
     } else {

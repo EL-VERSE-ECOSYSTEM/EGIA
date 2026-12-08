@@ -12,6 +12,7 @@ import { createClient as createSupabaseAdminClient, type User as SupabaseUser } 
 import { withCircuitBreaker } from '@/lib/resilience'
 import { isSuperAdminEmail } from '@/lib/auth/super-admin'
 import { rateLimit } from '@/lib/rate-limit'
+import { getTrustedClientIp } from '@/lib/auth/trusted-client-ip'
 import {
   canLinkWard,
   isValidEmail,
@@ -22,23 +23,19 @@ import {
 
 type AuthRole = 'STUDENT' | 'TEACHER' | 'PARENT' | 'ADMIN'
 
-async function getRequestIp() {
+async function getRequestIp(): Promise<string | null> {
   try {
     const headerStore = await headers()
-    return (
-      headerStore.get('x-forwarded-for')?.split(',')[0]?.trim()
-      || headerStore.get('x-real-ip')?.trim()
-      || 'unknown'
-    )
+    return getTrustedClientIp(headerStore)
   } catch {
-    return 'unknown'
+    return null
   }
 }
 
 async function guardRegistration(scope: string, email: string) {
   const ip = await getRequestIp()
-  const ipLimit = rateLimit(`register:${scope}:ip:${ip}`, 8, 15 * 60)
-  if (!ipLimit.allowed) {
+  const ipLimit = ip ? rateLimit(`register:${scope}:ip:${ip}`, 8, 15 * 60) : null
+  if (ipLimit && !ipLimit.allowed) {
     return 'Too many registration attempts. Please wait a few minutes and try again.'
   }
   const emailLimit = rateLimit(`register:${scope}:email:${email}`, 3, 60 * 60)
@@ -54,8 +51,8 @@ async function guardLogin(scope: string, identifier: string) {
   if (!identityLimit.allowed) {
     return 'Too many sign-in attempts. Please wait and try again.'
   }
-  const ipLimit = rateLimit(`login:${scope}:ip:${ip}`, 40, 5 * 60)
-  if (!ipLimit.allowed) {
+  const ipLimit = ip ? rateLimit(`login:${scope}:ip:${ip}`, 40, 5 * 60) : null
+  if (ipLimit && !ipLimit.allowed) {
     return 'Too many sign-in attempts from this network. Please wait and try again.'
   }
   return null
@@ -764,10 +761,12 @@ export async function loginRole(data: {
   const hasMatchingRole = storedRoles.some((record) => portalRoleMatches(selectedRole, record.role))
 
   if (!hasMatchingRole) {
+    await supabase.auth.signOut()
     return { error: `This account is not authorized for the ${selectedRole.replaceAll('_', ' ').toLowerCase()} portal.` }
   }
 
   if (selectedRole === 'SUPER_ADMIN' && !(await isSuperAdminEmail(email))) {
+    await supabase.auth.signOut()
     return { error: 'Access denied: This account is not an authorized Super Admin.' }
   }
 
@@ -777,6 +776,7 @@ export async function loginRole(data: {
       columns: { id: true },
     })
     if (!activeAdminRole) {
+      await supabase.auth.signOut()
       return { error: 'Your school administrator access is not active yet.' }
     }
   }

@@ -26,10 +26,24 @@ import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
+import { rateLimit } from '@/lib/rate-limit'
 
 const MAX_BULK_RECORDS = 100
-const imageField = z.string().trim().max(2048).optional().default('')
-const optionalImageField = z.string().trim().max(2048).optional().nullable()
+function isSafeHttpsUrl(value: string) {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
+const imageField = z.string().trim().min(1, 'A passport photograph is required.').max(2048)
+  .refine(isSafeHttpsUrl, 'Use an HTTPS image URL.')
+const optionalImageField = z.string().trim().max(2048).refine((value) => !value || isSafeHttpsUrl(value), 'Use an HTTPS media URL.')
+  .optional().nullable()
+const safeHttpsUrlField = z.string().trim().max(2048).refine((value) => !value || isSafeHttpsUrl(value), 'Use an HTTPS document URL.')
+  .optional().or(z.literal(''))
 const emailField = z.string().trim().email().max(254).transform((value) => value.toLowerCase())
 const genderField = z.enum(['Male', 'Female', 'MALE', 'FEMALE'])
   .transform((value) => value.toLowerCase() === 'male' ? 'Male' : 'Female')
@@ -76,8 +90,8 @@ const teacherInput = z.object({
   presentDays: z.array(z.enum(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])).max(7).default([]),
   profileImage: imageField,
   facialVerificationVideo: optionalImageField,
-  applicationLetterUrl: z.string().url().max(2048).optional().or(z.literal('')),
-  cvUrl: z.string().url().max(2048).optional().or(z.literal('')),
+  applicationLetterUrl: safeHttpsUrlField,
+  cvUrl: safeHttpsUrlField,
   isAlsoParent: z.boolean().default(false),
   wardAdmissionNumber: z.string().trim().max(40).optional().default(''),
 })
@@ -100,6 +114,7 @@ const adminInput = z.object({
   lastName: z.string().trim().min(2).max(50),
   email: emailField,
   adminLevel: z.enum(['VICE_PRINCIPAL_ACADEMICS', 'VICE_PRINCIPAL_ADMIN', 'HOD_SCIENCE', 'HOD_ARTS', 'HOD_COMMERCIAL']),
+  profileImage: imageField,
 })
 
 const bulkInput = z.object({
@@ -133,6 +148,7 @@ type ProvisionedUser = {
   schoolId: string
   accountIdentifier?: string
   adminLevel?: string
+  profileImage?: string
 }
 
 async function getSchoolAdminContext() {
@@ -181,6 +197,7 @@ async function createAuthUsers(records: ProvisionedUser[]) {
         email_confirm: true,
         user_metadata: {
           full_name: record.name,
+          avatar_url: record.profileImage,
           role: record.role,
           school_id: record.schoolId,
           must_change_password: true,
@@ -243,14 +260,16 @@ async function startBatchCheckout(batchId: string, reference: string, customerEm
 }
 
 export async function registerSchoolMembersInBulk(input: unknown) {
+  const { user: actor, school: schoolRecord } = await getSchoolAdminContext()
   const parsed = bulkInput.safeParse(input)
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message || 'Invalid bulk registration data.')
   const records: BulkInput = parsed.data
-  const { user: actor, school: schoolRecord } = await getSchoolAdminContext()
   const schoolId = schoolRecord.id
-  if (records.admins.length && actor.role.toUpperCase() === 'SCHOOL_ADMIN' && actor.adminLevel !== 'PRIMARY_ADMIN') {
+  if (records.admins.length && (actor.role.toUpperCase() !== 'SCHOOL_ADMIN' || actor.adminLevel !== 'PRIMARY_ADMIN')) {
     throw new Error('Only the Primary Administrator can register additional school administrators.')
   }
+  const batchLimit = rateLimit(`school-bulk-registration:${actor.id}`, 10, 15 * 60)
+  if (!batchLimit.allowed) throw new Error('Too many registration batches. Please wait before trying again.')
 
   if (actor.role.toUpperCase() === 'SCHOOL_ADMIN' && actor.adminLevel?.startsWith('HOD_')) {
     for (const item of records.students) assertDepartmentAccess(actor, item.department)
@@ -345,20 +364,20 @@ export async function registerSchoolMembersInBulk(input: unknown) {
   const provisioned: ProvisionedUser[] = [
     ...studentRows.map(({ item, userId, admissionNumber }) => ({
       id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
-      name: `${item.firstName} ${item.lastName}`, role: 'STUDENT', schoolId, accountIdentifier: admissionNumber,
+      name: `${item.firstName} ${item.lastName}`, role: 'STUDENT', schoolId, accountIdentifier: admissionNumber, profileImage: item.profileImage,
     })),
     ...teacherRows.map(({ item, userId, staffCode }) => ({
       id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
-      name: `${item.firstName} ${item.lastName}`, role: 'TEACHER', schoolId, accountIdentifier: staffCode,
+      name: `${item.firstName} ${item.lastName}`, role: 'TEACHER', schoolId, accountIdentifier: staffCode, profileImage: item.profileImage,
     })),
     ...parentRows.map(({ item, userId }) => ({
       id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
-      name: `${item.firstName} ${item.lastName}`, role: 'PARENT', schoolId,
+      name: `${item.firstName} ${item.lastName}`, role: 'PARENT', schoolId, profileImage: item.profileImage,
     })),
     ...adminRows.map(({ item, userId }) => ({
       id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
       name: `${item.firstName} ${item.lastName}`, role: 'SCHOOL_ADMIN', schoolId,
-      adminLevel: item.adminLevel, accountIdentifier: item.adminLevel.replaceAll('_', ' '),
+      adminLevel: item.adminLevel, accountIdentifier: item.adminLevel.replaceAll('_', ' '), profileImage: item.profileImage,
     })),
   ]
   const { admin: supabaseAdmin, created: authUserIds } = await createAuthUsers(provisioned)
@@ -373,6 +392,7 @@ export async function registerSchoolMembersInBulk(input: unknown) {
         id: account.id,
         email: account.email,
         name: account.name,
+        image: account.profileImage || null,
         schoolId,
         adminLevel: account.adminLevel || null,
         mustChangePassword: true,

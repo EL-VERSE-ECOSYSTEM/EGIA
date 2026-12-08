@@ -11,6 +11,7 @@ import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
 import { sendPushNotification } from '@/lib/services/notifications'
 import { isSuperAdminEmail, isSuperAdminUser } from '@/lib/auth/super-admin'
 import { rateLimit } from '@/lib/rate-limit'
+import { getTrustedClientIp } from '@/lib/auth/trusted-client-ip'
 
 function authAdminClient() {
   const secretKey = getSupabaseSecretKey()
@@ -24,9 +25,7 @@ function authAdminClient() {
 async function getRequestIp() {
   try {
     const headerStore = await headers()
-    return headerStore.get('x-forwarded-for')?.split(',')[0]?.trim()
-      || headerStore.get('x-real-ip')?.trim()
-      || 'unknown'
+    return getTrustedClientIp(headerStore) || 'account-only'
   } catch {
     return 'unknown'
   }
@@ -200,8 +199,7 @@ export async function signInAction(emailInput: string, passwordInput: string, lo
         console.warn('Failed to sync super admin metadata:', e)
       }
 
-      // Mirror the role into server-owned `app_metadata` so the proxy can gate
-      // the Super Admin dashboard without trusting client-writable metadata.
+      // Keep the server-owned role claim aligned with the provisioned identity.
       const adminClient = authAdminClient()
       if (adminClient) {
         try {
@@ -252,6 +250,7 @@ export async function signInAction(emailInput: string, passwordInput: string, lo
     if (!loginContext.identities || loginContext.identities.length === 0) {
       // No database role means no portal. Never infer a role from client
       // writable metadata, and never auto-grant one during sign-in.
+      await supabase.auth.signOut()
       return {
         success: false,
         error: 'This account is not linked to a portal yet. Contact your school administrator.',
@@ -277,6 +276,7 @@ export async function signInAction(emailInput: string, passwordInput: string, lo
     }
   } catch (err: unknown) {
     console.error('Login identity resolution failed:', err)
+    await supabase.auth.signOut().catch(() => undefined)
     // Fail closed instead of fabricating an identity when role resolution
     // fails.
     return {

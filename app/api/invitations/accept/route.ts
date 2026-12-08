@@ -6,6 +6,7 @@ import { randomUUID, createHash } from 'crypto'
 import { generateAdmissionNumber, generateStaffId } from '@/lib/id'
 import { rateLimit } from '@/lib/rate-limit'
 import { isAllowedInvitationRole, validateRegistrationPassword } from '@/lib/auth/portal-role-policy'
+import { getTrustedClientIp } from '@/lib/auth/trusted-client-ip'
 
 function hashToken(rawToken: string): string {
   return createHash('sha256').update(rawToken.trim()).digest('hex')
@@ -32,12 +33,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: passwordError }, { status: 400 })
     }
 
-    const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-      || req.headers.get('x-real-ip')?.trim()
-      || 'unknown'
-    const ipLimit = rateLimit(`invite-accept:ip:${ip}`, 10, 15 * 60)
+    const ip = getTrustedClientIp(req.headers)
+    const ipLimit = ip ? rateLimit(`invite-accept:ip:${ip}`, 10, 15 * 60) : null
     const tokenLimit = rateLimit(`invite-accept:token:${hashToken(token).slice(0, 32)}`, 8, 15 * 60)
-    if (!ipLimit.allowed || !tokenLimit.allowed) {
+    if ((ipLimit && !ipLimit.allowed) || !tokenLimit.allowed) {
       return NextResponse.json({ error: 'Too many attempts. Please wait and try again.' }, { status: 429 })
     }
 

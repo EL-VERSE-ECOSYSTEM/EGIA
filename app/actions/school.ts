@@ -15,6 +15,7 @@ import { createClient as createSupabaseAdminClient } from '@supabase/supabase-js
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
 import { headers } from 'next/headers'
 import { rateLimit } from '@/lib/rate-limit'
+import { getTrustedClientIp } from '@/lib/auth/trusted-client-ip'
 import { isSafeUploadUrl, normalizeAdminLevel } from '@/lib/auth/portal-role-policy'
 import {
   initializePaystackPayment as serviceInitializePaystackPayment,
@@ -39,14 +40,12 @@ export interface SchoolRegistrationInput {
   logoPath?: string
 }
 
-async function getRequestIp() {
+async function getRequestIp(): Promise<string | null> {
   try {
     const headerStore = await headers()
-    return headerStore.get('x-forwarded-for')?.split(',')[0]?.trim()
-      || headerStore.get('x-real-ip')?.trim()
-      || 'unknown'
+    return getTrustedClientIp(headerStore)
   } catch {
-    return 'unknown'
+    return null
   }
 }
 
@@ -94,9 +93,9 @@ export async function registerSchoolAction(input: SchoolRegistrationInput) {
     }
 
     const ip = await getRequestIp()
-    const ipLimit = rateLimit(`school-register:ip:${ip}`, 5, 60 * 60)
+    const ipLimit = ip ? rateLimit(`school-register:ip:${ip}`, 5, 60 * 60) : null
     const emailLimit = rateLimit(`school-register:email:${email}`, 3, 60 * 60)
-    if (!ipLimit.allowed || !emailLimit.allowed) {
+    if ((ipLimit && !ipLimit.allowed) || !emailLimit.allowed) {
       return { success: false, error: 'Too many registration attempts. Please wait and try again later.' }
     }
 
@@ -420,7 +419,7 @@ export async function uploadSchoolApplicationDocumentAction(input: {
       return { success: false, error: 'Application ID is required.' }
     }
     const ip = await getRequestIp()
-    const limit = rateLimit(`school-doc:${ip}:${input.applicationId}`, 5, 15 * 60)
+    const limit = rateLimit(`school-doc:${ip || 'application'}:${input.applicationId}`, 5, 15 * 60)
     if (!limit.allowed) {
       return { success: false, error: 'Too many upload attempts. Please try again later.' }
     }
