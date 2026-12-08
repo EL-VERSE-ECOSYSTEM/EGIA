@@ -42,7 +42,9 @@ async function getSessionImpl() {
     : null
 
   const primaryIdentity = matchedIdentity || loginContext.identities?.[0]
-  let rawRole = (primaryIdentity?.role || 'STUDENT').toUpperCase()
+  // An authenticated account without a provisioned database identity has no
+  // dashboard role. Never give it the student role as a fallback.
+  let rawRole = (primaryIdentity?.role || 'NONE').toUpperCase()
   if (userIsSuperAdmin) {
     rawRole = 'SUPER_ADMIN'
   } else if (rawRole === 'SUPER_ADMIN') {
@@ -124,7 +126,9 @@ async function getUserImpl() {
     : null
 
   const primaryIdentity = matchedIdentity || loginContext.identities?.[0]
-  let rawRole = (primaryIdentity?.role || 'STUDENT').toUpperCase()
+  // An authenticated account without a provisioned database identity has no
+  // dashboard role. Never give it the student role as a fallback.
+  let rawRole = (primaryIdentity?.role || 'NONE').toUpperCase()
   if (userIsSuperAdmin) {
     rawRole = 'SUPER_ADMIN'
   } else if (rawRole === 'SUPER_ADMIN') {

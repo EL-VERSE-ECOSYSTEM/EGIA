@@ -337,7 +337,6 @@ export async function activateIdentityAction(identityId: string, remember: boole
     await supabase.auth.updateUser({
       data: newMetadata,
     })
-    await supabase.auth.refreshSession()
   } catch (updateErr) {
     console.warn('Failed to update user session metadata via user client:', updateErr)
   }
@@ -345,9 +344,8 @@ export async function activateIdentityAction(identityId: string, remember: boole
   const adminClient = authAdminClient()
   if (adminClient) {
     try {
-      // `app_metadata` can only be written with the service role, so the proxy
-      // can trust it as a coarse routing hint without relying on client-mutable
-      // `user_metadata`.
+      // Keep the server-owned role claim aligned with the selected database
+      // identity. Dashboard layouts still authorize from database identities.
       await adminClient.auth.admin.updateUserById(user.id, {
         user_metadata: newMetadata,
         app_metadata: {
@@ -359,6 +357,14 @@ export async function activateIdentityAction(identityId: string, remember: boole
     } catch (adminErr) {
       console.warn('Failed to update active identity in Supabase Auth Admin:', adminErr)
     }
+  }
+
+  // Refresh after both metadata updates so the browser receives one session
+  // containing the newly activated identity.
+  try {
+    await supabase.auth.refreshSession()
+  } catch (refreshErr) {
+    console.warn('Failed to refresh session after identity activation:', refreshErr)
   }
 
   if (remember) {
