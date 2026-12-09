@@ -2,6 +2,7 @@
 const nextConfig = {
   experimental: {
     useTypeScriptCli: false,
+    webpackMemoryOptimizations: true,
   },
   typescript: {
     ignoreBuildErrors: false,
