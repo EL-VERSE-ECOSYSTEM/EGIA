@@ -6,6 +6,7 @@ const nextConfig = {
     cpus: 1,
   },
   enablePrerenderSourceMaps: false,
+  productionBrowserSourceMaps: false,
   typescript: {
     ignoreBuildErrors: false,
   },
