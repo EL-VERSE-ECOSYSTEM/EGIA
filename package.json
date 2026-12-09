@@ -1,6 +1,7 @@
 {
   "name": "el-learners-app",
   "version": "0.1.0",
+  "packageManager": "pnpm@10.34.9",
   "description": "EL Learners App — a complete school management system for students, parents, teachers, and administrators.",
   "private": true,
   "scripts": {
