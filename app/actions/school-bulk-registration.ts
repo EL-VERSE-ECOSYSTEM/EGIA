@@ -17,7 +17,6 @@ import {
 } from '@/lib/db/schema'
 import { generateSequentialAdmissionNumber, generateSequentialStaffCode } from '@/lib/admission'
 import { calculateSchoolRegistrationTotal, SCHOOL_REGISTRATION_PROCESSING_FEE_NGN } from '@/lib/school-registration'
-import { generateTemporaryPassword } from '@/lib/onboarding-credentials'
 import { sendSchoolAccountEmail } from '@/lib/mailer'
 import { initializePaystackPayment } from '@/lib/payments/service'
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
@@ -151,11 +150,19 @@ type ProvisionedUser = {
   profileImage?: string
 }
 
-async function getSchoolAdminContext() {
+async function getSchoolAdminContext(schoolSelection?: { schoolId: string; registrationCode: string }) {
   const session = await auth.getSession()
   if (!session?.user) throw new Error('Sign in before registering school members.')
   const role = session.user.role.toUpperCase()
-  if (role !== 'SCHOOL_ADMIN' && role !== 'ADMIN') throw new Error('Only school administrators can bulk register school members.')
+  if (role === 'SUPER_ADMIN') {
+    if (!schoolSelection?.schoolId || !schoolSelection.registrationCode) throw new Error('Select a school before registering members.')
+    const schoolRecord = await db.query.school.findFirst({ where: eq(school.id, schoolSelection.schoolId) })
+    if (!schoolRecord || schoolRecord.code.toUpperCase() !== schoolSelection.registrationCode.trim().toUpperCase()) {
+      throw new Error('The selected school registration code is invalid.')
+    }
+    return { user: session.user, school: schoolRecord }
+  }
+  if ((role !== 'SCHOOL_ADMIN' && role !== 'ADMIN') || schoolSelection) throw new Error('Only school administrators or Super Admins can bulk register school members.')
 
   const [userRecord, adminRole] = await Promise.all([
     db.query.user.findFirst({ where: eq(userTable.id, session.user.id) }),
@@ -170,6 +177,12 @@ async function getSchoolAdminContext() {
   const schoolRecord = await db.query.school.findFirst({ where: eq(school.id, schoolId) })
   if (!schoolRecord) throw new Error('Your assigned school could not be found.')
   return { user: session.user, school: schoolRecord }
+}
+
+export async function getBulkRegistrationSchools() {
+  const session = await auth.getSession()
+  if (!session?.user || session.user.role.toUpperCase() !== 'SUPER_ADMIN') throw new Error('Only Super Admins can select a school for bulk registration.')
+  return db.select({ id: school.id, name: school.name, code: school.code }).from(school).orderBy(school.name)
 }
 
 function assertDepartmentAccess(actor: { role: string; adminLevel?: string | null; department?: string | null }, department: string) {
@@ -259,8 +272,8 @@ async function startBatchCheckout(batchId: string, reference: string, customerEm
   }
 }
 
-export async function registerSchoolMembersInBulk(input: unknown) {
-  const { user: actor, school: schoolRecord } = await getSchoolAdminContext()
+export async function registerSchoolMembersInBulk(input: unknown, schoolSelection?: { schoolId: string; registrationCode: string }) {
+  const { user: actor, school: schoolRecord } = await getSchoolAdminContext(schoolSelection)
   const parsed = bulkInput.safeParse(input)
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message || 'Invalid bulk registration data.')
   const records: BulkInput = parsed.data
@@ -360,22 +373,20 @@ export async function registerSchoolMembersInBulk(input: unknown) {
   }
 
   const adminRows = records.admins.map((item) => ({ item, id: randomUUID(), userId: randomUUID() }))
-  const usedPasswordCodes = new Set<string>()
+  // Bulk-created accounts share the configured bootstrap credential and are
+  // forced through the password-change route before accessing the app.
+  const bulkDefaultPassword = process.env.BULK_DEFAULT_PASSWORD || 'default123'
   const provisioned: ProvisionedUser[] = [
-    ...studentRows.map(({ item, userId, admissionNumber }) => ({
-      id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
-      name: `${item.firstName} ${item.lastName}`, role: 'STUDENT', schoolId, accountIdentifier: admissionNumber, profileImage: item.profileImage,
-    })),
     ...teacherRows.map(({ item, userId, staffCode }) => ({
-      id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
+      id: userId, email: item.email, password: bulkDefaultPassword,
       name: `${item.firstName} ${item.lastName}`, role: 'TEACHER', schoolId, accountIdentifier: staffCode, profileImage: item.profileImage,
     })),
     ...parentRows.map(({ item, userId }) => ({
-      id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
+      id: userId, email: item.email, password: bulkDefaultPassword,
       name: `${item.firstName} ${item.lastName}`, role: 'PARENT', schoolId, profileImage: item.profileImage,
     })),
     ...adminRows.map(({ item, userId }) => ({
-      id: userId, email: item.email, password: generateTemporaryPassword(usedPasswordCodes),
+      id: userId, email: item.email, password: bulkDefaultPassword,
       name: `${item.firstName} ${item.lastName}`, role: 'SCHOOL_ADMIN', schoolId,
       adminLevel: item.adminLevel, accountIdentifier: item.adminLevel.replaceAll('_', ' '), profileImage: item.profileImage,
     })),
@@ -398,15 +409,14 @@ export async function registerSchoolMembersInBulk(input: unknown) {
         mustChangePassword: true,
         lastIdentityAt: now,
       }))
-      await tx.insert(userTable).values(dbUsers)
+      if (dbUsers.length) await tx.insert(userTable).values(dbUsers)
       const roleRecords = [
-        ...studentRows.map(({ userId }) => ({ id: randomUUID(), userId, role: 'STUDENT' })),
         ...teacherRows.map(({ userId }) => ({ id: randomUUID(), userId, role: 'TEACHER' })),
         ...parentRows.map(({ userId }) => ({ id: randomUUID(), userId, role: 'PARENT' })),
         ...teacherRows.filter(({ item }) => item.isAlsoParent).map(({ userId }) => ({ id: randomUUID(), userId, role: 'PARENT' })),
         ...adminRows.map(({ userId }) => ({ id: randomUUID(), userId, role: 'SCHOOL_ADMIN' })),
       ]
-      await tx.insert(userRole).values(roleRecords)
+      if (roleRecords.length) await tx.insert(userRole).values(roleRecords)
       if (adminRows.length) {
         await tx.insert(schoolAdminRoles).values(adminRows.map(({ item, userId }) => ({
           id: randomUUID(),
@@ -441,7 +451,7 @@ export async function registerSchoolMembersInBulk(input: unknown) {
           ? parentIdByEmail.get(parentEmail) || teacherParentIdByEmail.get(parentEmail) || null
           : null
         return {
-          id, userId, schoolId, firstName: item.firstName, middleName: item.middleName || null,
+          id, userId: null, schoolId, firstName: item.firstName, middleName: item.middleName || null,
           lastName: item.lastName, gender: item.gender, class: item.class, department: item.department || null,
           admissionNumber, parentId, dateOfBirth: item.dateOfBirth, dateOfResumption: item.dateOfResumption,
           sessionId, termId, subjectsDone: item.subjectsDone, profileImage: item.profileImage, facialVerificationVideo: item.facialVerificationVideo || null, isActive: true,
@@ -490,6 +500,17 @@ export async function registerSchoolMembersInBulk(input: unknown) {
           studentIds: studentRows.map(({ id }) => id),
           studentCount: studentRows.length,
           amount: totalAmount.toFixed(2),
+          payload: {
+            version: 1,
+            students: studentRows.map(({ item, id, userId, admissionNumber }) => ({
+              studentId: id,
+              userId,
+              email: item.email,
+              name: `${item.firstName} ${item.lastName}`,
+              profileImage: item.profileImage,
+              accountIdentifier: admissionNumber,
+            })),
+          },
           status: 'PENDING',
           createdAt: now,
           updatedAt: now,

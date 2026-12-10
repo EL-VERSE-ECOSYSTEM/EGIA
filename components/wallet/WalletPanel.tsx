@@ -42,7 +42,7 @@ async function readJson<T>(response: Response): Promise<T> {
   catch { throw new Error(response.ok ? 'The server returned an unreadable response. Please retry.' : `Request failed (${response.status}). Please retry.`) }
 }
 
-async function postJson(url: string, body: Record<string, string | number>, idempotencyKey?: string) {
+async function postJson(url: string, body: Record<string, string | number | boolean>, idempotencyKey?: string) {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -51,7 +51,7 @@ async function postJson(url: string, body: Record<string, string | number>, idem
     },
     body: JSON.stringify(body),
   })
-  const result = await readJson<{ error?: string; message?: string; checkoutUrl?: string; status?: string; success?: boolean; accountName?: string; bankName?: string }>(response)
+  const result = await readJson<{ error?: string; message?: string; checkoutUrl?: string; status?: string; success?: boolean; accountName?: string; bankName?: string; resolvedName?: string; accountNumber?: string; bankCode?: string }>(response)
   if (!response.ok) throw new Error(result.error || 'Wallet request failed.')
   return result
 }
@@ -74,7 +74,13 @@ export function WalletPanel() {
   const [newPin, setNewPin] = useState('')
   const [otp, setOtp] = useState('')
   const [bankCode, setBankCode] = useState('')
+  const [bankSearch, setBankSearch] = useState('')
   const [accountNumber, setAccountNumber] = useState('')
+  const [resolvedBank, setResolvedBank] = useState<{ resolvedName: string; accountNumber: string; bankCode: string; bankName: string } | null>(null)
+  const [bankChangeOpen, setBankChangeOpen] = useState(false)
+  const [bankChangeOtpRequested, setBankChangeOtpRequested] = useState(false)
+  const [bankChangeOtp, setBankChangeOtp] = useState('')
+  const [bankChangePin, setBankChangePin] = useState('')
   const [otpMode, setOtpMode] = useState<'unlock' | 'reset' | null>(null)
   const [transactionCategory, setTransactionCategory] = useState<TransactionCategory>('All')
 
@@ -152,11 +158,42 @@ export function WalletPanel() {
   }
 
   const saveBankAccount = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
-    const result = await postJson('/api/v1/wallet/bank-account', { bankCode, accountNumber })
+    if (!resolvedBank) {
+      const result = await postJson('/api/v1/wallet/bank-account/resolve', { bankCode, accountNumber })
+      if (!result.resolvedName || !result.accountNumber || !result.bankCode || !result.bankName) throw new Error('Bank resolution returned incomplete details.')
+      setResolvedBank({ resolvedName: result.resolvedName, accountNumber: result.accountNumber, bankCode: result.bankCode, bankName: result.bankName })
+      return
+    }
+    const result = await postJson('/api/v1/wallet/bank-account', {
+      ...resolvedBank,
+      confirmed: true,
+      ...(data?.bankAccount ? { pin: bankChangePin, otp: bankChangeOtp } : {}),
+    })
     setAccountNumber('')
+    setBankCode('')
+    setBankSearch('')
+    setResolvedBank(null)
+    setBankChangeOpen(false)
+    setBankChangeOtpRequested(false)
+    setBankChangeOtp('')
+    setBankChangePin('')
     setMessage(`Verified ${result.accountName} at ${result.bankName}.`)
     await load()
   })
+
+  const requestBankChangeCode = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await postJson('/api/v1/wallet/bank-account/change/request', {})
+      setBankChangeOtpRequested(true)
+      setMessage(result.message || 'A bank change verification code was sent to your email.')
+    } catch (otpError) {
+      setError(otpError instanceof Error ? otpError.message : 'Could not send a bank change code.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const paySchoolFee = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
     const [studentId, feeType] = selectedFee.split('::')
@@ -258,6 +295,7 @@ export function WalletPanel() {
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-700 dark:bg-slate-950">
             <p className="font-semibold text-slate-900 dark:text-slate-100">{data.bankAccount.bankName}</p>
             <p className="mt-1 text-slate-600 dark:text-slate-300">{data.bankAccount.accountName} · •••• {data.bankAccount.accountNumberLast4}</p>
+            {canWithdraw && <button type="button" onClick={() => { setBankChangeOpen(true); setResolvedBank(null) }} className="mt-2 font-semibold text-indigo-700 underline dark:text-indigo-300">Change bank</button>}
           </div>
         )}
       </div>
@@ -307,7 +345,12 @@ export function WalletPanel() {
             <h2 className="font-bold text-slate-900 dark:text-white">Withdraw funds</h2>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-withdraw-amount">Amount (minimum NGN 1,000)</label>
             <input id="wallet-withdraw-amount" type="number" min={1000} step={1} required value={amount} onChange={(event) => setAmount(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
-            <p className="text-xs text-slate-600 dark:text-slate-400">Withdrawal amount: {formatNaira(Number(amount || 0))} · Fee: NGN 30 · Total deducted: {formatNaira(minimumBalance)}</p>
+            {data.bankAccount && <p className="text-xs text-slate-600 dark:text-slate-400">Payout to {data.bankAccount.accountName} · {data.bankAccount.bankName} · •••• {data.bankAccount.accountNumberLast4}</p>}
+            <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950" aria-live="polite">
+              <div className="flex justify-between gap-3"><span>Withdrawal amount</span><span>{formatNaira(Number(amount || 0))}</span></div>
+              <div className="flex justify-between gap-3"><span>Processing fee</span><span>{formatNaira(30)}</span></div>
+              <div className="flex justify-between gap-3 border-t border-slate-200 pt-1 font-bold dark:border-slate-700"><span>Total deducted</span><span>{formatNaira(minimumBalance)}</span></div>
+            </div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-withdraw-pin">6-digit wallet PIN</label>
             <input id="wallet-withdraw-pin" type="password" inputMode="numeric" maxLength={6} required value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
             {!data.hasPin ? <p className="text-xs text-amber-700 dark:text-amber-300">Set a wallet PIN before your first withdrawal.</p> : null}
@@ -320,16 +363,27 @@ export function WalletPanel() {
 
         <div className="space-y-4 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
           <h2 className="font-bold text-slate-900 dark:text-white">Wallet security</h2>
-          {!data.bankAccount && canWithdraw && (
+          {(!data.bankAccount || bankChangeOpen) && canWithdraw && (
             <form onSubmit={saveBankAccount} className="space-y-3">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-bank">Payout bank</label>
-              <select id="wallet-bank" required value={bankCode} onChange={(event) => setBankCode(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white">
-                <option value="">Select a bank</option>
-                {banks.map((bank) => <option key={bank.code} value={bank.code}>{bank.name}</option>)}
-              </select>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-bank-account">10-digit account number</label>
-              <input id="wallet-bank-account" type="text" inputMode="numeric" maxLength={10} required value={accountNumber} onChange={(event) => setAccountNumber(event.target.value.replace(/\D/g, '').slice(0, 10))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
-              <button type="submit" disabled={busy} className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Verify payout account</button>
+              {!resolvedBank ? <>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-bank-search">Search bank</label>
+                <input id="wallet-bank-search" type="search" placeholder="Type a bank name" value={bankSearch} onChange={(event) => setBankSearch(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-bank">Payout bank</label>
+                <select id="wallet-bank" required value={bankCode} onChange={(event) => setBankCode(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white">
+                  <option value="">Select a bank</option>
+                  {banks.filter((bank) => bank.name.toLowerCase().includes(bankSearch.trim().toLowerCase())).map((bank) => <option key={bank.code} value={bank.code}>{bank.name}</option>)}
+                </select>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-bank-account">10-digit account number</label>
+                <input id="wallet-bank-account" type="text" inputMode="numeric" maxLength={10} required value={accountNumber} onChange={(event) => setAccountNumber(event.target.value.replace(/\D/g, '').slice(0, 10))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+              </> : <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200"><p className="font-semibold">Resolved as {resolvedBank.resolvedName}</p><p>{resolvedBank.bankName} · •••• {resolvedBank.accountNumber.slice(-4)}</p><button type="button" className="mt-2 text-xs font-semibold underline" onClick={() => setResolvedBank(null)}>Edit account</button></div>}
+              {data.bankAccount && resolvedBank && <>
+                <button type="button" disabled={busy} onClick={() => void requestBankChangeCode()} className="text-xs font-semibold text-indigo-700 underline disabled:opacity-50 dark:text-indigo-300">{bankChangeOtpRequested ? 'Verification code sent' : 'Send email verification code'}</button>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="bank-change-pin">Wallet PIN</label>
+                <input id="bank-change-pin" type="password" inputMode="numeric" maxLength={6} required value={bankChangePin} onChange={(event) => setBankChangePin(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+                {bankChangeOtpRequested && <><label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="bank-change-otp">Email code</label><input id="bank-change-otp" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} required value={bankChangeOtp} onChange={(event) => setBankChangeOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 tracking-[0.3em] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" /></>}
+              </>}
+              <button type="submit" disabled={busy || (Boolean(data.bankAccount && resolvedBank) && (!bankChangeOtpRequested || bankChangePin.length !== 6 || bankChangeOtp.length !== 6))} className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">{resolvedBank ? 'Confirm & Save' : 'Verify account'}</button>
+              {data.bankAccount && <button type="button" onClick={() => { setBankChangeOpen(false); setResolvedBank(null); setBankChangeOtpRequested(false); setBankChangePin(''); setBankChangeOtp('') }} className="w-full text-xs font-semibold text-slate-500 underline">Cancel bank change</button>}
             </form>
           )}
 
@@ -366,7 +420,7 @@ export function WalletPanel() {
           <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
             {visibleTransactions.slice(0, 50).map((transaction) => (
                 <div key={transaction.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
-                <div><p className="font-semibold text-slate-900 dark:text-slate-100">{transaction.type.replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{new Date(transaction.createdAt).toLocaleString()} · {transaction.reference}</p>{transaction.type === 'WALLET_FUNDING' && transaction.amountCharged && <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Wallet credit {formatNaira(transaction.amountRequested || transaction.amount)} · Paystack fee {formatNaira(transaction.paystackFees || 0)} · Paid {formatNaira(transaction.amountCharged)}</p>}</div>
+                <div><p className="font-semibold text-slate-900 dark:text-slate-100">{getTransactionLabel(transaction.type, transaction.status)}</p><p className="text-xs text-slate-500">{new Date(transaction.createdAt).toLocaleString()} · {transaction.reference}</p>{transaction.type === 'WALLET_FUNDING' && transaction.amountCharged && <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Wallet credit {formatNaira(transaction.amountRequested || transaction.amount)} · Paystack fee {formatNaira(transaction.paystackFees || 0)} · Paid {formatNaira(transaction.amountCharged)}</p>}</div>
                 <div className="text-right"><p className="font-bold text-slate-900 dark:text-slate-100">{formatNaira(transaction.amount)}</p><p className="text-xs text-slate-500">{transaction.status}</p></div>
               </div>
             ))}
@@ -385,4 +439,20 @@ function getTransactionCategory(type: string): Exclude<TransactionCategory, 'All
   if (normalized.includes('BILL') || ['AIRTIME', 'DATA', 'ELECTRICITY', 'CABLE', 'TALKMORE', 'EXAM_PIN'].some((item) => normalized.includes(item))) return 'Bills'
   if (normalized.includes('PRIZE') || normalized.includes('SCHOLARSHIP') || normalized.includes('REWARD')) return 'Rewards'
   return 'Other'
+}
+
+function getTransactionLabel(type: string, status: string) {
+  const normalized = type.toUpperCase()
+  const state = status.toUpperCase()
+  if (normalized === 'WALLET_FUNDING' && state === 'SUCCESS') return 'Wallet funded — Paystack'
+  if (normalized.includes('WITHDRAW')) {
+    if (state === 'PENDING') return 'Withdrawal processing'
+    if (state === 'SUCCESS') return 'Withdrawal to bank'
+    if (state === 'FAILED' || state === 'REVERSED') return 'Withdrawal failed — funds returned'
+  }
+  if (normalized === 'SCHOLARSHIP_GRANT') return 'Scholarship awarded (held by school)'
+  if (normalized === 'PRIZE_AWARD') return 'Tournament prize'
+  if (normalized === 'SCHOOL_FEES_PAYMENT') return 'School fees paid'
+  if (normalized === 'SALARY_TRANSFER') return 'Salary received'
+  return type.replaceAll('_', ' ')
 }

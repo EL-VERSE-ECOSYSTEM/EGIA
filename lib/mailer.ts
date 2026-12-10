@@ -146,6 +146,7 @@ export async function sendSchoolAccountEmail(params: {
   const schoolLogo = absoluteImageUrl(params.schoolLogoUrl, '/logo.svg')
   const appLogo = absoluteImageUrl('/app-logo.png', '/logo.svg')
   const signInUrl = `${baseUrl}/sign-in`
+  const changePasswordUrl = `${baseUrl}/auth/change-password`
   const credentialBlock = params.temporaryPassword
     ? `<div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:18px;margin:20px 0">
         <p style="margin:0 0 8px;color:#1e3a8a;font-size:13px;font-weight:700">Temporary password</p>
@@ -169,6 +170,7 @@ export async function sendSchoolAccountEmail(params: {
       ${identifier}
       ${credentialBlock}
       <p style="margin:22px 0"><a href="${escapeHtml(signInUrl)}" style="display:inline-block;background:#1d4ed8;color:#fff;text-decoration:none;padding:13px 20px;border-radius:10px;font-weight:700">Sign in to EL Learners</a></p>
+      ${params.temporaryPassword ? `<p style="font-size:13px;line-height:1.6;color:#475569">After signing in, <a href="${escapeHtml(changePasswordUrl)}">change your temporary password</a> to activate your account.</p>` : ''}
       <p style="font-size:12px;line-height:1.6;color:#64748b">If you did not expect this message, contact your school administrator. Never share your password or verification codes.</p>
     `, `EL Learners App · ${schoolName}`)
 
@@ -178,6 +180,19 @@ export async function sendSchoolAccountEmail(params: {
     subject: params.approved ? `${params.schoolName} registration approved` : `${params.schoolName} account details`,
     text: `${params.approved ? `Your school registration for ${params.schoolName} has been approved.` : `Your ${params.role} account at ${params.schoolName} is ready.`}${params.temporaryPassword ? ` Temporary password: ${params.temporaryPassword}. You must change it when you first sign in.` : ''}${params.accountIdentifier ? ` Account ID: ${params.accountIdentifier}.` : ''} Sign in at ${signInUrl}.`,
     html,
+  })
+}
+
+export async function sendPasswordChangedEmail(params: { to: string; name: string }) {
+  const sender = process.env.GMAIL_USER
+  if (!sender) throw new Error('Missing required email environment variable: GMAIL_USER must be set.')
+  const name = escapeHtml(params.name)
+  await getTransporter().sendMail({
+    from: `"EL Learners App" <${sender}>`,
+    to: params.to,
+    subject: 'Your EL Learners password was changed',
+    text: `Hello ${params.name}, your EL Learners password was changed successfully. If this was not you, reset your password immediately.`,
+    html: emailShell('Password changed', `<h1 style="font-size:22px;color:#102b4e;margin:0 0 16px">Your password was changed</h1><p style="font-size:15px;line-height:1.6;color:#334155">Hello ${name},</p><p style="font-size:15px;line-height:1.6;color:#334155">Your EL Learners password was changed successfully. If this was not you, reset your password immediately.</p>`),
   })
 }
 

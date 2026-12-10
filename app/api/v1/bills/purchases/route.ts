@@ -11,6 +11,7 @@ import { assertVtuEncryptionKeyConfigured, decryptVtuResult, encryptVtuPayload, 
 import { billPurchaseSchema, resolveBill } from '@/lib/vtu/products'
 import { notifyWalletPinLockout } from '@/lib/wallet/notifications'
 import { getOrCreateWallet, getWalletContext, hasSameOrigin } from '@/lib/wallet/server'
+import { paystackApiUrl } from '@/lib/payments/paystack-url'
 
 const requestSchema = z.object({
   paymentMethod: z.enum(['WALLET', 'PAYSTACK']),
@@ -160,7 +161,7 @@ async function initializePaystack(email: string, purchaseId: string, reference: 
     return NextResponse.json({ error: 'Paystack is not configured.' }, { status: 503 })
   }
   try {
-    const response = await fetch('https://api.paystack.co/transaction/initialize', {
+    const response = await fetch(paystackApiUrl('/transaction/initialize'), {
       method: 'POST',
       headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({

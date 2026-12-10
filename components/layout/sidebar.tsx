@@ -68,6 +68,7 @@ export function Sidebar({ role, isOpen = false, onClose }: SidebarProps) {
         { label: 'Buy Bills', icon: CreditCard, href: '/dashboard/super-admin/bills' },
         { label: 'Active Users', icon: User, href: '/dashboard/super-admin/active-users' },
         { label: 'Students List', icon: Users, href: '/dashboard/admin/users/students/list' },
+        { label: 'Bulk Registration', icon: Users, href: '/dashboard/super-admin/bulk-registration' },
         { label: 'Teachers List', icon: User, href: '/dashboard/admin/users/teachers/list' },
         { label: 'Institution Transfers', icon: School, href: '/dashboard/admin/transfers' },
         { label: 'Academics Control', icon: BookOpen, href: '/dashboard/admin/academics' },

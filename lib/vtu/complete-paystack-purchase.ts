@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { platformBillPurchase } from '@/lib/db/schema'
 import { decryptVtuPayload, encryptVtuResult } from '@/lib/vtu/payload-crypto'
 import { DirectCouponError, directCouponRequest, getProviderData } from '@/lib/vtu/directcoupon'
+import { paystackApiUrl } from '@/lib/payments/paystack-url'
 
 export async function completePaystackBillPurchase(reference: string, ownerId?: string) {
   const [purchase] = await db.select().from(platformBillPurchase)
@@ -20,7 +21,7 @@ export async function completePaystackBillPurchase(reference: string, ownerId?: 
 
   const secret = process.env.PAYSTACK_SECRET_KEY
   if (!secret) throw new Error('Paystack is not configured.')
-  const verification = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+  const verification = await fetch(paystackApiUrl(`/transaction/verify/${encodeURIComponent(reference)}`), {
     headers: { Authorization: `Bearer ${secret}` },
     cache: 'no-store',
     signal: AbortSignal.timeout(15_000),

@@ -1,5 +1,5 @@
 import { db, sqlClient } from '@/lib/db'
-import { payment, schoolRegistrationApplication, schoolRegistrationBatches, student, school, transactionLedger, transactions, paymentWebhookLogs, paymentInstallment, walletAccount, walletTransaction } from '@/lib/db/schema'
+import { payment, schoolRegistrationApplication, schoolRegistrationBatches, student, school, transactionLedger, transactions, paymentWebhookLogs, paymentInstallment, walletAccount, walletTransaction, user as userTable, userRole, parent as parentTable } from '@/lib/db/schema'
 import { eq, and, inArray, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import {
@@ -13,6 +13,10 @@ import { notifyPaymentConfirmed, notifyPaymentStatus } from '@/lib/payments/noti
 import { allocatePaymentAcrossInstallments } from '@/lib/payments/installments'
 import { calculateSchoolRegistrationTotal } from '@/lib/school-registration'
 import { matchesPaystackWalletFunding } from '@/lib/wallet/paystack-fees'
+import { paystackApiUrl } from '@/lib/payments/paystack-url'
+import { createClient as createSupabaseAdminClient } from '@supabase/supabase-js'
+import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
+import { sendSchoolAccountEmail } from '@/lib/mailer'
 
 export { validPaystackSignature, validatePaystackWebhook, paystackAmountMatches }
 
@@ -237,7 +241,7 @@ export async function initializePaystackPayment(params: InitializePaymentParams)
       }
     }
 
-    const res = await fetch('https://api.paystack.co/transaction/initialize', {
+    const res = await fetch(paystackApiUrl('/transaction/initialize'), {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${secretKey}`,
@@ -342,7 +346,7 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
     return { success: false, status: 'failed', schoolCode, schoolName, error: 'Payment service is not configured.' }
   }
 
-  const res = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+  const res = await fetch(paystackApiUrl(`/transaction/verify/${encodeURIComponent(reference)}`), {
     headers: { Authorization: `Bearer ${secretKey}` },
     signal: AbortSignal.timeout(15000),
   })
@@ -576,110 +580,191 @@ export async function completeSchoolRenewalTransaction(reference: string) {
 }
 
 export async function completeSchoolRegistrationBatch(reference: string, outcome: 'SUCCESS' | 'FAILED') {
-  return db.transaction(async (tx) => {
-    const batch = await tx.query.schoolRegistrationBatches.findFirst({
-      where: eq(schoolRegistrationBatches.paymentReference, reference),
-    })
-    if (!batch) return false
-    if (batch.status === 'PAID') return outcome === 'SUCCESS'
+  const batch = await db.query.schoolRegistrationBatches.findFirst({
+    where: eq(schoolRegistrationBatches.paymentReference, reference),
+  })
+  if (!batch) return false
+  if (batch.status === 'PAID') return outcome === 'SUCCESS'
 
-    if (outcome === 'FAILED') {
-      await tx.update(schoolRegistrationBatches)
-        .set({ status: 'FAILED', updatedAt: new Date() })
-        .where(and(
-          eq(schoolRegistrationBatches.id, batch.id),
-          eq(schoolRegistrationBatches.paymentReference, reference),
-          eq(schoolRegistrationBatches.status, 'PENDING'),
-        ))
-      return true
-    }
-
-    const transactionRecord = await tx.query.transactions.findFirst({
-      where: eq(transactions.reference, reference),
-    })
-    if (!transactionRecord || transactionRecord.status !== 'success' ||
-      transactionRecord.currency !== 'NGN' || Number(transactionRecord.amount) !== Number(batch.amount) ||
-      calculateSchoolRegistrationTotal(batch.studentCount) !== Number(batch.amount)) {
-      return false
-    }
-
-    const [claimed] = await tx.update(schoolRegistrationBatches)
-      .set({ status: 'PAID', updatedAt: new Date() })
+  if (outcome === 'FAILED') {
+    await db.update(schoolRegistrationBatches)
+      .set({ status: 'FAILED', updatedAt: new Date() })
       .where(and(
         eq(schoolRegistrationBatches.id, batch.id),
         eq(schoolRegistrationBatches.paymentReference, reference),
         eq(schoolRegistrationBatches.status, 'PENDING'),
       ))
-      .returning({ id: schoolRegistrationBatches.id })
-    if (!claimed) {
-      const current = await tx.query.schoolRegistrationBatches.findFirst({
-        where: eq(schoolRegistrationBatches.id, batch.id),
+    return true
+  }
+
+  const transactionRecord = await db.query.transactions.findFirst({
+    where: eq(transactions.reference, reference),
+  })
+  if (!transactionRecord || transactionRecord.status !== 'success' ||
+    transactionRecord.currency !== 'NGN' || Number(transactionRecord.amount) !== Number(batch.amount) ||
+    calculateSchoolRegistrationTotal(batch.studentCount) !== Number(batch.amount)) return false
+
+  const staleProcessingBefore = new Date(Date.now() - 15 * 60 * 1000)
+  const [claim] = await db.update(schoolRegistrationBatches)
+    .set({ status: 'PROCESSING', updatedAt: new Date() })
+    .where(and(
+      eq(schoolRegistrationBatches.id, batch.id),
+      eq(schoolRegistrationBatches.paymentReference, reference),
+      sql`(${schoolRegistrationBatches.status} = 'PENDING' OR (${schoolRegistrationBatches.status} = 'PROCESSING' AND ${schoolRegistrationBatches.updatedAt} < ${staleProcessingBefore}))`,
+    ))
+    .returning({ id: schoolRegistrationBatches.id })
+  if (!claim) {
+    const latest = await db.query.schoolRegistrationBatches.findFirst({ where: eq(schoolRegistrationBatches.id, batch.id) })
+    return latest?.status === 'PAID'
+  }
+
+  const studentIds = Array.isArray(batch.studentIds)
+    ? batch.studentIds.filter((value): value is string => typeof value === 'string')
+    : []
+  const resetClaim = () => db.update(schoolRegistrationBatches)
+    .set({ status: 'PENDING', updatedAt: new Date() })
+    .where(and(eq(schoolRegistrationBatches.id, batch.id), eq(schoolRegistrationBatches.status, 'PROCESSING')))
+  if (studentIds.length !== batch.studentCount) {
+    await resetClaim()
+    throw new Error('Registration batch has an invalid student list.')
+  }
+  const payload = batch.payload as { students?: Array<{ studentId: string; userId: string; email: string; name: string; profileImage?: string; accountIdentifier?: string }> } | null
+  const pendingAccounts = Array.isArray(payload?.students) ? payload.students : []
+  const schoolRecord = await db.query.school.findFirst({ where: eq(school.id, batch.schoolId) })
+  if (!schoolRecord) {
+    await resetClaim()
+    throw new Error('Registration school could not be found.')
+  }
+  const secretKey = pendingAccounts.length ? getSupabaseSecretKey() : null
+  if (pendingAccounts.length && !secretKey) {
+    await resetClaim()
+    throw new Error('Student account provisioning is unavailable because Supabase authentication is not configured.')
+  }
+  const supabaseAdmin = secretKey ? createSupabaseAdminClient(getSupabaseUrl(), secretKey, { auth: { autoRefreshToken: false, persistSession: false } }) : null
+  const defaultPassword = process.env.BULK_DEFAULT_PASSWORD || 'default123'
+  const authCreatedHere: string[] = []
+  const accountsByStudent = new Map(pendingAccounts.map((account) => [account.studentId, account]))
+
+  try {
+    if (pendingAccounts.length && pendingAccounts.length !== studentIds.length) throw new Error('Registration batch account payload is incomplete.')
+    for (const account of pendingAccounts) {
+      const existing = await supabaseAdmin!.auth.admin.getUserById(account.userId)
+      if (existing.data.user) {
+        if (existing.data.user.app_metadata?.bulk_batch_id !== batch.id) throw new Error(`Student account ${account.email} is already provisioned outside this batch.`)
+        continue
+      }
+      const { data, error } = await supabaseAdmin!.auth.admin.createUser({
+        id: account.userId,
+        email: account.email,
+        password: defaultPassword,
+        email_confirm: true,
+        user_metadata: { full_name: account.name, avatar_url: account.profileImage, role: 'STUDENT', school_id: batch.schoolId, must_change_password: true },
+        app_metadata: { must_change_password: true, bulk_batch_id: batch.id },
       })
-      return current?.status === 'PAID'
+      if (error || !data.user?.id) {
+        const retryExisting = await supabaseAdmin!.auth.admin.getUserById(account.userId)
+        if (retryExisting.data.user?.app_metadata?.bulk_batch_id === batch.id) continue
+        throw new Error(error?.message || `Could not create a student account for ${account.email}.`)
+      }
+      authCreatedHere.push(account.userId)
     }
 
-    const studentIds = Array.isArray(batch.studentIds)
-      ? batch.studentIds.filter((value): value is string => typeof value === 'string')
-      : []
-    if (studentIds.length !== batch.studentCount) throw new Error('Registration batch has an invalid student list.')
-    const now = new Date()
-    const batchStudents = await tx.query.student.findMany({
-      where: and(inArray(student.id, studentIds), eq(student.schoolId, batch.schoolId)),
-    })
-    if (batchStudents.length !== batch.studentCount) throw new Error('A registration batch student is missing from its school.')
+    await db.transaction(async (tx) => {
+      const now = new Date()
+      const batchStudents = await tx.query.student.findMany({
+        where: and(inArray(student.id, studentIds), eq(student.schoolId, batch.schoolId)),
+      })
+      if (batchStudents.length !== batch.studentCount) throw new Error('A registration batch student is missing from its school.')
 
-    for (const enrolledStudent of batchStudents) {
-      const studentReference = `${reference}-ST-${enrolledStudent.id}`
-      const [paymentRecord] = await tx.insert(payment).values({
-        id: randomUUID(),
-        schoolId: batch.schoolId,
-        studentId: enrolledStudent.id,
-        parentId: enrolledStudent.parentId,
-        amount: '2161.25',
-        feeType: 'registration',
-        paymentMethod: 'PAYSTACK',
-        transactionReference: studentReference,
-        status: 'success',
-        paymentDate: now,
-        paidAt: now,
-        description: `Student registration fee for ${enrolledStudent.firstName} ${enrolledStudent.lastName}`,
-        createdAt: now,
-        updatedAt: now,
-      }).onConflictDoNothing().returning({ id: payment.id })
-
-      if (paymentRecord) {
-        await tx.insert(transactionLedger).values({
-          id: randomUUID(),
+      if (pendingAccounts.length) {
+        await tx.insert(userTable).values(pendingAccounts.map((account) => ({
+          id: account.userId,
+          email: account.email,
+          name: account.name,
+          image: account.profileImage || null,
           schoolId: batch.schoolId,
-          studentId: enrolledStudent.id,
-          userId: enrolledStudent.userId || undefined,
-          type: 'REGISTRATION_FEE',
-          direction: 'IN',
-          amount: '2161.25',
-          currency: 'NGN',
-          reference: studentReference,
-          gateway: 'PAYSTACK',
-          status: 'SUCCESS',
-          description: `Student registration fee for ${enrolledStudent.firstName} ${enrolledStudent.lastName}`,
-          confirmationMethod: 'PAYSTACK_AUTO',
-          metadata: { paymentId: paymentRecord.id, batchReference: reference },
-          createdAt: now,
+          mustChangePassword: true,
+          lastIdentityAt: now,
           updatedAt: now,
-        }).onConflictDoNothing()
+        }))).onConflictDoNothing()
+        const persistedUsers = await tx.query.user.findMany({ where: inArray(userTable.id, pendingAccounts.map(({ userId }) => userId)) })
+        if (persistedUsers.length !== pendingAccounts.length || persistedUsers.some((record) => {
+          const pending = pendingAccounts.find(({ userId }) => userId === record.id)
+          return !pending || record.email.toLowerCase() !== pending.email.toLowerCase()
+        })) throw new Error('One or more student account records could not be safely linked to this batch.')
+        await tx.insert(userRole).values(pendingAccounts.map((account) => ({ id: randomUUID(), userId: account.userId, role: 'STUDENT' }))).onConflictDoNothing()
+        for (const enrolledStudent of batchStudents) {
+          const account = accountsByStudent.get(enrolledStudent.id)
+          if (!account) throw new Error('A student account payload does not match its enrollment row.')
+          const [linked] = await tx.update(student).set({ userId: account.userId, updatedAt: now })
+            .where(and(eq(student.id, enrolledStudent.id), eq(student.schoolId, batch.schoolId), sql`(${student.userId} IS NULL OR ${student.userId} = ${account.userId})`))
+            .returning({ id: student.id })
+          if (!linked) throw new Error(`Student enrollment ${enrolledStudent.id} is already linked to a different account.`)
+        }
       }
 
-      await tx.update(student)
-        .set({
-          registrationStatus: 'ACTIVE',
-          registrationPaid: true,
-          lastRegistrationFeePaidAt: now,
-          registrationDueDate: new Date(now.getTime() + 120 * 24 * 60 * 60 * 1000),
-          updatedAt: now,
-        })
-        .where(and(eq(student.id, enrolledStudent.id), eq(student.schoolId, batch.schoolId)))
+      for (const enrolledStudent of batchStudents) {
+        const studentReference = `${reference}-ST-${enrolledStudent.id}`
+        const [paymentRecord] = await tx.insert(payment).values({
+          id: randomUUID(), schoolId: batch.schoolId, studentId: enrolledStudent.id, parentId: enrolledStudent.parentId,
+          amount: '2161.25', feeType: 'registration', paymentMethod: 'PAYSTACK', transactionReference: studentReference,
+          status: 'success', paymentDate: now, paidAt: now,
+          description: `Student registration fee for ${enrolledStudent.firstName} ${enrolledStudent.lastName}`,
+          createdAt: now, updatedAt: now,
+        }).onConflictDoNothing().returning({ id: payment.id })
+
+        if (paymentRecord) {
+          await tx.insert(transactionLedger).values({
+            id: randomUUID(), schoolId: batch.schoolId, studentId: enrolledStudent.id,
+            userId: accountsByStudent.get(enrolledStudent.id)?.userId || enrolledStudent.userId || undefined,
+            type: 'REGISTRATION_FEE', direction: 'IN', amount: '2161.25', currency: 'NGN', reference: studentReference,
+            gateway: 'PAYSTACK', status: 'SUCCESS',
+            description: `Student registration fee for ${enrolledStudent.firstName} ${enrolledStudent.lastName}`,
+            confirmationMethod: 'PAYSTACK_AUTO', metadata: { paymentId: paymentRecord.id, batchReference: reference }, createdAt: now, updatedAt: now,
+          }).onConflictDoNothing()
+        }
+
+        await tx.update(student).set({
+          registrationStatus: 'ACTIVE', registrationPaid: true, lastRegistrationFeePaidAt: now,
+          registrationDueDate: new Date(now.getTime() + 120 * 24 * 60 * 60 * 1000), updatedAt: now,
+        }).where(and(eq(student.id, enrolledStudent.id), eq(student.schoolId, batch.schoolId)))
+      }
+      await tx.update(schoolRegistrationBatches).set({ status: 'PAID', updatedAt: now })
+        .where(and(eq(schoolRegistrationBatches.id, batch.id), eq(schoolRegistrationBatches.status, 'PROCESSING')))
+    })
+  } catch (error) {
+    for (const userId of authCreatedHere) {
+      const { error: deleteError } = await supabaseAdmin!.auth.admin.deleteUser(userId)
+      if (deleteError) console.error('Could not remove a partially provisioned student identity.', { userId, error: deleteError })
     }
-    return true
-  })
+    await db.update(schoolRegistrationBatches)
+      .set({ status: 'PENDING', updatedAt: new Date() })
+      .where(and(eq(schoolRegistrationBatches.id, batch.id), eq(schoolRegistrationBatches.status, 'PROCESSING')))
+    throw error
+  }
+
+  if (pendingAccounts.length) {
+    const studentParents = await db.query.student.findMany({
+      where: inArray(student.id, studentIds),
+      columns: { id: true, parentId: true },
+    })
+    const parentIds = studentParents.map(({ parentId }) => parentId).filter((id): id is string => Boolean(id))
+    const parents = parentIds.length ? await db.select({ id: parentTable.id, email: userTable.email, name: userTable.name })
+      .from(parentTable)
+      .innerJoin(userTable, eq(parentTable.userId, userTable.id))
+      .where(and(eq(parentTable.schoolId, batch.schoolId), inArray(parentTable.id, parentIds)))
+      : []
+    const parentById = new Map(parents.map((record) => [record.id, record]))
+    await Promise.allSettled(pendingAccounts.flatMap((account) => {
+      const parentId = studentParents.find((record) => record.id === account.studentId)?.parentId
+      const parentRecipient = parentId ? parentById.get(parentId) : null
+      return [
+        sendSchoolAccountEmail({ to: account.email, name: account.name, role: 'STUDENT', schoolName: schoolRecord.name, schoolLogoUrl: schoolRecord.logoUrl, accountIdentifier: account.accountIdentifier, temporaryPassword: defaultPassword }),
+        ...(parentRecipient ? [sendSchoolAccountEmail({ to: parentRecipient.email, name: parentRecipient.name || 'Parent or guardian', role: 'STUDENT', schoolName: schoolRecord.name, schoolLogoUrl: schoolRecord.logoUrl, accountIdentifier: account.accountIdentifier })] : []),
+      ].map((result) => result.catch((error) => { console.error('Bulk student welcome email could not be delivered.', { email: account.email, error }); return undefined }))
+    }))
+  }
+  return true
 }
 
 /**
@@ -700,6 +785,8 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
     transactionId: body.data?.id ?? null,
     status: body.data?.status ?? null,
     amount: body.data?.amount ?? null,
+    fees: body.data?.fees ?? null,
+    requestedAmount: body.data?.requested_amount ?? null,
     currency: body.data?.currency?.toUpperCase() ?? null,
   }
 
@@ -807,7 +894,7 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
         sql`${walletTransaction.type} IN ('WITHDRAWAL', 'PRIZE_WITHDRAWAL')`,
       ),
     })
-    if (walletPayout && (event === 'transfer.success' || event === 'transfer.failed')) {
+    if (walletPayout && ['transfer.success', 'transfer.failed', 'transfer.reversed'].includes(event)) {
       if (currency !== 'NGN' || !paystackAmountMatches(amountKobo, Number(walletPayout.payoutAmount))) {
         await recordEvent('REJECTED_AMOUNT')
         await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
@@ -816,15 +903,16 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
 
       await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM public.wallet_account WHERE id = ${walletPayout.walletId} FOR UPDATE`)
+        const terminalStatus = event === 'transfer.success' ? 'SUCCESS' : event === 'transfer.reversed' ? 'REVERSED' : 'FAILED'
         const [updated] = await tx.update(walletTransaction)
-          .set({ status: event === 'transfer.success' ? 'SUCCESS' : 'FAILED', updatedAt: new Date() })
+          .set({ status: terminalStatus, updatedAt: new Date() })
           .where(and(
             eq(walletTransaction.id, walletPayout.id),
-            eq(walletTransaction.status, 'PENDING'),
+            inArray(walletTransaction.status, event === 'transfer.reversed' ? ['PENDING', 'SUCCESS'] : ['PENDING']),
           ))
           .returning({ id: walletTransaction.id })
 
-        if (updated && event === 'transfer.failed') {
+        if (updated && (event === 'transfer.failed' || event === 'transfer.reversed')) {
           const refund = Math.abs(Number(walletPayout.amount)) + Number(walletPayout.platformFee)
           await tx.update(walletAccount)
             .set({

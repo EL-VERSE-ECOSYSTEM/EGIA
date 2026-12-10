@@ -1,15 +1,22 @@
 import { createCipheriv, randomBytes } from 'node:crypto'
+import bcrypt from 'bcryptjs'
 import { and, eq } from 'drizzle-orm'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { nigerianBanks, walletBankAccount } from '@/lib/db/schema'
-import { getPaystackSecret, getWalletContext } from '@/lib/wallet/server'
+import { nigerianBanks, walletBankAccount, walletSecurity } from '@/lib/db/schema'
+import { verifyWalletOtp } from '@/lib/wallet/otp'
+import { getPaystackSecret, getWalletContext, hasSameOrigin } from '@/lib/wallet/server'
 import { rateLimit } from '@/lib/rate-limit'
+import { paystackApiUrl } from '@/lib/payments/paystack-url'
 
 const schema = z.object({
   bankCode: z.string().trim().min(1).max(20),
   accountNumber: z.string().trim().regex(/^\d{10}$/, 'Enter a valid 10-digit account number.'),
+  resolvedName: z.string().trim().min(2).max(120),
+  confirmed: z.literal(true),
+  pin: z.string().regex(/^\d{6}$/).optional(),
+  otp: z.string().regex(/^\d{6}$/).optional(),
 })
 
 type PaystackResponse<T> = {
@@ -48,6 +55,7 @@ async function paystackRequest<T>(url: string, secret: string, body?: Record<str
 }
 
 export async function POST(request: Request) {
+  if (!hasSameOrigin(request)) return NextResponse.json({ error: 'Cross-origin wallet requests are not allowed.' }, { status: 403 })
   const parsed = schema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || 'Enter valid bank details.' }, { status: 400 })
@@ -68,20 +76,40 @@ export async function POST(request: Request) {
     })
     if (!bank) return NextResponse.json({ error: 'Select a supported bank.' }, { status: 400 })
 
+    const [existingAccount] = await db.select().from(walletBankAccount)
+      .where(eq(walletBankAccount.userId, context.userId)).limit(1)
+    if (existingAccount) {
+      if (!parsed.data.pin || !parsed.data.otp) {
+        return NextResponse.json({ error: 'Enter your wallet PIN and email verification code to change your bank account.' }, { status: 400 })
+      }
+      const [security] = await db.select({ pinHash: walletSecurity.pinHash, isWalletLocked: walletSecurity.isWalletLocked, pinLockedUntil: walletSecurity.pinLockedUntil })
+        .from(walletSecurity).where(eq(walletSecurity.userId, context.userId)).limit(1)
+      if (!security?.pinHash || security.isWalletLocked || (security.pinLockedUntil && security.pinLockedUntil > new Date())) {
+        return NextResponse.json({ error: 'Your wallet security settings do not allow a bank change right now.' }, { status: 403 })
+      }
+      if (!await bcrypt.compare(parsed.data.pin, security.pinHash)) {
+        return NextResponse.json({ error: 'Incorrect wallet PIN.' }, { status: 401 })
+      }
+      await verifyWalletOtp(context.email, parsed.data.otp, 'WALLET_BANK_CHANGE')
+    }
+
     const secret = getPaystackSecret()
     const query = new URLSearchParams({
       account_number: parsed.data.accountNumber,
       bank_code: bank.code,
     })
     const resolution = await paystackRequest<{ account_name?: string }>(
-      `https://api.paystack.co/bank/resolve?${query.toString()}`,
+      `${paystackApiUrl('/bank/resolve')}?${query.toString()}`,
       secret,
     )
     const accountName = resolution?.account_name?.trim()
     if (!accountName) throw new Error('The bank could not confirm the account name.')
+    if (accountName.localeCompare(parsed.data.resolvedName, undefined, { sensitivity: 'accent' }) !== 0) {
+      return NextResponse.json({ error: 'The resolved account name changed. Verify the account again before saving.' }, { status: 409 })
+    }
 
     const recipient = await paystackRequest<{ recipient_code?: string }>(
-      'https://api.paystack.co/transferrecipient',
+      paystackApiUrl('/transferrecipient'),
       secret,
       {
         type: 'nuban',

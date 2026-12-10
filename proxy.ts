@@ -124,11 +124,15 @@ export async function proxy(request: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser()
   const isAuthenticated = !!user
   const mustChangePassword = user?.app_metadata?.must_change_password === true
+  const allowedPasswordSetupApi = (pathname === '/api/v1/auth/change-password' && request.method === 'POST')
+    || (pathname === '/api/v1/auth/logout' && request.method === 'POST')
+    || (pathname === '/api/v1/auth/me' && request.method === 'GET')
 
   if (isAuthenticated && mustChangePassword && pathname !== '/auth/change-password') {
-    if (pathname.startsWith('/api/')) {
+    if (pathname.startsWith('/api/') && !allowedPasswordSetupApi) {
       return withSecurityHeaders(NextResponse.json({ error: 'Change your temporary password before continuing.' }, { status: 403 }))
     }
+    if (allowedPasswordSetupApi) return withSecurityHeaders(response)
     const url = request.nextUrl.clone()
     url.pathname = '/auth/change-password'
     url.search = ''

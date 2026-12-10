@@ -91,6 +91,7 @@ export const user = pgTable('user', {
   gender: text('gender'),
   adminLevel: text('adminlevel'),
   mustChangePassword: boolean('must_change_password').notNull().default(false),
+  firstLoginAt: timestamp('first_login_at', { withTimezone: true }),
   createdAt: timestamp('createdat', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedat', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -750,7 +751,8 @@ export const schoolRegistrationBatches = pgTable('school_registration_batches', 
   studentIds: jsonb('student_ids').notNull(),
   studentCount: integer('student_count').notNull(),
   amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
-  status: text('status').notNull().default('PENDING'), // PENDING, PAID, FAILED
+  payload: jsonb('payload').notNull().default(sql`'{}'::jsonb`),
+  status: text('status').notNull().default('PENDING'), // PENDING, PROCESSING, PAID, PARTIAL_FAILURE, FAILED
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

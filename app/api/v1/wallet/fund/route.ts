@@ -6,6 +6,7 @@ import { db } from '@/lib/db'
 import { walletTransaction } from '@/lib/db/schema'
 import { getOrCreateWallet, getPaystackSecret, getWalletContext, hasSameOrigin } from '@/lib/wallet/server'
 import { estimatePaystackFeeNaira } from '@/lib/wallet/paystack-fees'
+import { paystackApiUrl } from '@/lib/payments/paystack-url'
 
 const schema = z.object({ amount: z.number().int().min(100).max(10_000_000) })
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -50,7 +51,7 @@ export async function POST(request: Request) {
       : context.role === 'SCHOOL_ADMIN' ? '/dashboard/admin/wallet'
       : `/dashboard/${context.role.toLowerCase()}/wallet`
     try {
-      const response = await fetch('https://api.paystack.co/transaction/initialize', {
+      const response = await fetch(paystackApiUrl('/transaction/initialize'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({

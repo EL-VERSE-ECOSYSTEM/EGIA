@@ -2,7 +2,7 @@ import { rateLimit } from '@/lib/rate-limit'
 import { generateOtp, storeOtp, verifyOtp } from '@/lib/otp'
 import { sendOtpEmail } from '@/lib/mailer'
 
-export type WalletOtpPurpose = 'WALLET_UNLOCK' | 'WALLET_PIN_RESET'
+export type WalletOtpPurpose = 'WALLET_UNLOCK' | 'WALLET_PIN_RESET' | 'WALLET_BANK_CHANGE'
 
 export async function sendWalletOtp(userId: string, email: string, purpose: WalletOtpPurpose) {
   const limit = rateLimit(`wallet-otp:${purpose}:${userId}`, 3, 15 * 60)

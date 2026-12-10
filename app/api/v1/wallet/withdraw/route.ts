@@ -7,6 +7,7 @@ import { db } from '@/lib/db'
 import { walletAccount, walletBankAccount, walletSecurity, walletTransaction } from '@/lib/db/schema'
 import { notifyWalletPinLockout } from '@/lib/wallet/notifications'
 import { getOrCreateWallet, getPaystackSecret, getWalletContext, hasSameOrigin } from '@/lib/wallet/server'
+import { paystackApiUrl } from '@/lib/payments/paystack-url'
 
 const schema = z.object({
   amount: z.number().int().min(1).max(100_000_000),
@@ -193,7 +194,7 @@ export async function POST(request: Request) {
 
     let payoutStatus = 'PENDING'
     try {
-      const response = await fetch('https://api.paystack.co/transfer', {
+      const response = await fetch(paystackApiUrl('/transfer'), {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${secret}`,
@@ -211,13 +212,18 @@ export async function POST(request: Request) {
       const result = await response.json() as {
         status?: boolean
         message?: string
-        data?: { status?: string; transfer_code?: string }
+      data?: { status?: string; transfer_code?: string }
       }
       if (!response.ok || !result.status) {
         await refundFailedTransfer(wallet.id, reference, total)
         return NextResponse.json({ error: result.message || 'Payout could not be completed; wallet funds were restored.' }, { status: 502 })
       }
-      payoutStatus = result.data?.status?.toUpperCase() === 'SUCCESS' ? 'SUCCESS' : 'PENDING'
+      const transferStatus = result.data?.status?.toUpperCase()
+      if (transferStatus === 'FAILED' || transferStatus === 'REVERSED') {
+        await refundFailedTransfer(wallet.id, reference, total)
+        return NextResponse.json({ error: 'Paystack declined the payout; wallet funds were restored.' }, { status: 502 })
+      }
+      payoutStatus = transferStatus === 'SUCCESS' ? 'SUCCESS' : 'PENDING'
       await db.update(walletTransaction)
         .set({
           status: payoutStatus,
