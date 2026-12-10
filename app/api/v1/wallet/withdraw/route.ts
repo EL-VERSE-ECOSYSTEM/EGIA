@@ -21,15 +21,23 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 async function refundFailedTransfer(walletId: string, reference: string, total: number) {
   await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM public.wallet_account WHERE id = ${walletId} FOR UPDATE`)
+    const [failed] = await tx.update(walletTransaction)
+      .set({ status: 'FAILED', updatedAt: new Date() })
+      .where(and(
+        eq(walletTransaction.reference, reference),
+        eq(walletTransaction.status, 'PENDING'),
+      ))
+      .returning({ id: walletTransaction.id })
+    // A webhook or the reconciliation job may have finalized the payout while
+    // the transfer request was in flight. Refund only when this call wins the
+    // pending -> failed transition, so concurrent finalizers cannot double-credit.
+    if (!failed) return
     await tx.update(walletAccount)
       .set({
         balance: sql`${walletAccount.balance} + ${total.toFixed(2)}`,
         updatedAt: new Date(),
       })
       .where(eq(walletAccount.id, walletId))
-    await tx.update(walletTransaction)
-      .set({ status: 'FAILED', updatedAt: new Date() })
-      .where(eq(walletTransaction.reference, reference))
   })
 }
 

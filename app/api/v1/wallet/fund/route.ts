@@ -20,7 +20,7 @@ export async function POST(request: Request) {
 
   try {
     const context = await getWalletContext()
-    if (!['TEACHER', 'SCHOOL_ADMIN', 'PARENT', 'STUDENT', 'SUPER_ADMIN'].includes(context.role)) {
+    if (!['TEACHER', 'SCHOOL_ADMIN', 'PARENT', 'SUPER_ADMIN'].includes(context.role)) {
       return NextResponse.json({ error: 'Your role cannot fund a wallet.' }, { status: 403 })
     }
     if (!context.email) return NextResponse.json({ error: 'A verified account email is required.' }, { status: 400 })
@@ -86,7 +86,15 @@ export async function POST(request: Request) {
           .where(eq(walletTransaction.reference, reference))
         return NextResponse.json({ error: result.message || 'Wallet funding could not be initialized.' }, { status: 502 })
       }
-      return NextResponse.json({ success: true, checkoutUrl: result.data.authorization_url, reference, amountRequested: parsed.data.amount, estimatedPaystackFees: feeEstimate, estimatedAmountCharged: parsed.data.amount + feeEstimate }, { status: 201 })
+      return NextResponse.json({
+        success: true,
+        authorizationUrl: result.data.authorization_url,
+        checkoutUrl: result.data.authorization_url,
+        reference,
+        amountRequested: parsed.data.amount,
+        estimatedPaystackFees: feeEstimate,
+        estimatedAmountCharged: parsed.data.amount + feeEstimate,
+      }, { status: 201 })
     } catch (error) {
       await db.update(walletTransaction).set({ status: 'FAILED', updatedAt: new Date() })
         .where(eq(walletTransaction.reference, reference))

@@ -88,6 +88,7 @@
 | 32 | Password change succeeds | Clears the forced-change flag, rotates the session token, and sends confirmation email. |
 | 33 | Carousel advances with invalid fields | Save & Next is blocked and focuses/highlights the first invalid required field. |
 | 34 | Reduced-motion preference | Carousel transition becomes a fade. |
+| 35 | Deposit role restrictions | Parent, Teacher, and School Admin can initialize wallet funding; Student requests are rejected. Preserve the existing Super Admin personal wallet and its current access. |
 
 ## CBT fee eligibility and reminders
 

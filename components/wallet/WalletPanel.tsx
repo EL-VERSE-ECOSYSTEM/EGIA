@@ -51,7 +51,7 @@ async function postJson(url: string, body: Record<string, string | number | bool
     },
     body: JSON.stringify(body),
   })
-  const result = await readJson<{ error?: string; message?: string; checkoutUrl?: string; status?: string; success?: boolean; accountName?: string; bankName?: string; resolvedName?: string; accountNumber?: string; bankCode?: string }>(response)
+  const result = await readJson<{ error?: string; message?: string; checkoutUrl?: string; authorizationUrl?: string; status?: string; success?: boolean; accountName?: string; bankName?: string; resolvedName?: string; accountNumber?: string; bankCode?: string }>(response)
   if (!response.ok) throw new Error(result.error || 'Wallet request failed.')
   return result
 }
@@ -220,13 +220,13 @@ export function WalletPanel() {
   })
 
   const fundWallet = (event: FormEvent<HTMLFormElement>) => submit(event, async () => {
-    const result = await postJson('/api/v1/wallet/fund', {
+    const result = await postJson('/api/v1/wallet/deposit/initialize', {
       amount: Number(fundingAmount),
     }, window.crypto.randomUUID())
-    if (typeof result.checkoutUrl !== 'string' || new URL(result.checkoutUrl).origin !== 'https://checkout.paystack.com') {
+    if (typeof result.authorizationUrl !== 'string' || new URL(result.authorizationUrl).origin !== 'https://checkout.paystack.com') {
       throw new Error('Paystack did not return a valid checkout link.')
     }
-    window.location.assign(result.checkoutUrl)
+    window.location.assign(result.authorizationUrl)
   })
 
   const walletCredit = Number(fundingAmount || 0)
@@ -312,6 +312,7 @@ export function WalletPanel() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <>
+          {['PARENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN'].includes(data.role) && (
             <form onSubmit={fundWallet} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
               <h2 className="font-bold text-slate-900 dark:text-white">Fund {data.role === 'SCHOOL_ADMIN' ? 'school wallet' : 'wallet'}</h2>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-fund-amount">Amount (minimum NGN 100)</label>
@@ -329,6 +330,7 @@ export function WalletPanel() {
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <Wallet className="size-4" />} Continue to secure payment
               </button>
             </form>
+          )}
             {data.role === 'PARENT' && <form onSubmit={paySchoolFee} className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-700">
               <h2 className="font-bold text-slate-900 dark:text-white">Pay school fees</h2>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-school-fee">Linked student and fee</label>

@@ -14,6 +14,9 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: 'A valid Paystack reference is required.' }, { status: 400 })
   try {
     const context = await getWalletContext()
+    if (!['TEACHER', 'SCHOOL_ADMIN', 'PARENT', 'SUPER_ADMIN'].includes(context.role)) {
+      return NextResponse.json({ error: 'Your role cannot fund a wallet.' }, { status: 403 })
+    }
     const wallet = await getOrCreateWallet(context)
     const funding = await db.query.walletTransaction.findFirst({
       where: and(

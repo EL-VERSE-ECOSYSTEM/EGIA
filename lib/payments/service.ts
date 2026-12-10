@@ -35,7 +35,7 @@ export interface InitializePaymentParams {
   installmentId?: string
   callbackUrl?: string
   redirectUrl?: string
-  metadata?: Record<string, any>
+  metadata?: Record<string, unknown>
 }
 
 export interface PaymentVerificationParams {
@@ -192,7 +192,7 @@ export async function initializePaystackPayment(params: InitializePaymentParams)
   }
 
   // Create pending payment record in DB if studentId is provided
-  let paymentRecord: any = null
+  let paymentRecord: Awaited<ReturnType<typeof createStudentPaymentRecord>> | null = null
   if (params.studentId && params.feeType) {
     paymentRecord = await createStudentPaymentRecord({
       studentId: params.studentId,
@@ -804,7 +804,7 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
 
   const recordEvent = async (status: string) => {
     await db.insert(paymentWebhookLogs).values({
-      id: randomUUID(), reference, eventType: event, payload: body as any, status, createdAt: new Date(),
+      id: randomUUID(), reference, eventType: event, payload: body, status, createdAt: new Date(),
     }).onConflictDoNothing()
   }
 
@@ -1075,7 +1075,7 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
     await recordEvent('IGNORED_UNMATCHED')
     await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
     return { success: true, event, reference, note: 'No matching transaction record found' }
-  } catch (err: any) {
+  } catch (err: unknown) {
     await failIdempotencyKey(idempotencyKey)
     throw err
   }

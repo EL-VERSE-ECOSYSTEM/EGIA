@@ -445,7 +445,7 @@ export async function registerSchoolMembersInBulk(input: unknown, schoolSelectio
       ]
       await tx.insert(parent).values(parentsToInsert)
 
-      const studentInserts = studentEnrollmentRows.map(({ item, id, userId, admissionNumber, sessionId, termId }) => {
+      const studentInserts = studentEnrollmentRows.map(({ item, id, admissionNumber, sessionId, termId }) => {
         const parentEmail = item.parentEmail || wardOwner.get(admissionNumber.toUpperCase())
         const parentId = parentEmail
           ? parentIdByEmail.get(parentEmail) || teacherParentIdByEmail.get(parentEmail) || null
