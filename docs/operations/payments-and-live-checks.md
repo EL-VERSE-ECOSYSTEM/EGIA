@@ -36,6 +36,17 @@
 - Successful student fees, school registration charges, teacher salaries, and airtime/data requests are written to `transaction_ledger`; role dashboards refresh those entries from Supabase Realtime and offer CSV downloads.
 - The pending/failed school-admin payment lock initializes Paystack Checkout directly and remains visible until the school payment status is confirmed as paid. The Paystack return modal obtains the school code from the verified school record.
 
+## Wallet funding fee reconciliation
+
+- Wallet funding initializes Paystack with the requested wallet credit plus an estimated local NGN processing fee. The deposit form labels the wallet credit, estimated fee, and total to pay separately; Paystack's verified fee is authoritative and may differ from the estimate.
+- On verification and `charge.success`, require NGN and reconcile Paystack's charged kobo amount to the original wallet credit plus the returned fee. If `requested_amount` is present, it must also match the original credit.
+- Credit only the original requested amount. Persist `paystack_fees`, `amount_charged`, and `amount_requested` on the wallet transaction so the exact charge is auditable.
+
+| QA case | Scenario | Expected result |
+| --- | --- | --- |
+| 16 | ₦5,000 requested, ₦175 fee, ₦5,175 charged | Verify accepts the matching total and credits exactly ₦5,000; mismatched amount/fee is rejected without credit. |
+| 16b | Deposit fee breakdown and successful ledger record | Before checkout, show Wallet Credit, estimated Paystack Fee, and Total to Pay; after success, record the verified fee and charged/requested amounts. |
+
 ## CBT fee eligibility and reminders
 
 - CBT access is gated at 75% of the active class/department fee schedule. Only payment rows for that student and school in `success`, `approved`, or `cleared` status count toward the threshold.

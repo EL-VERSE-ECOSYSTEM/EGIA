@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { walletTransaction } from '@/lib/db/schema'
 import { getOrCreateWallet, getPaystackSecret, getWalletContext, hasSameOrigin } from '@/lib/wallet/server'
+import { estimatePaystackFeeNaira } from '@/lib/wallet/paystack-fees'
 
 const schema = z.object({ amount: z.number().int().min(100).max(10_000_000) })
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -28,6 +29,7 @@ export async function POST(request: Request) {
     if (existing) return NextResponse.json({ error: 'This wallet funding request has already been processed.' }, { status: 409 })
 
     const wallet = await getOrCreateWallet(context)
+    const feeEstimate = estimatePaystackFeeNaira(parsed.data.amount)
     const secret = getPaystackSecret()
     const [fundingCreated] = await db.insert(walletTransaction).values({
       id: randomUUID(),
@@ -38,6 +40,7 @@ export async function POST(request: Request) {
       type: 'WALLET_FUNDING',
       status: 'PENDING',
       amount: parsed.data.amount.toFixed(2),
+      amountRequested: parsed.data.amount.toFixed(2),
       metadata: { paymentMethod: 'PAYSTACK' },
     }).onConflictDoNothing().returning({ id: walletTransaction.id })
     if (!fundingCreated) return NextResponse.json({ error: 'This wallet funding reference has already been used.' }, { status: 409 })
@@ -52,6 +55,8 @@ export async function POST(request: Request) {
         headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: context.email,
+          // Paystack may add its checkout fee to what the customer pays. Keep
+          // the initialized principal equal to the amount credited to the wallet.
           amount: parsed.data.amount * 100,
           currency: 'NGN',
           reference,
@@ -61,6 +66,9 @@ export async function POST(request: Request) {
             userId: context.userId,
             walletId: wallet.id,
             schoolId: context.schoolId,
+            amountRequested: parsed.data.amount,
+            estimatedPaystackFees: feeEstimate,
+            estimatedAmountCharged: parsed.data.amount + feeEstimate,
           },
         }),
         cache: 'no-store',
@@ -77,7 +85,7 @@ export async function POST(request: Request) {
           .where(eq(walletTransaction.reference, reference))
         return NextResponse.json({ error: result.message || 'Wallet funding could not be initialized.' }, { status: 502 })
       }
-      return NextResponse.json({ success: true, checkoutUrl: result.data.authorization_url, reference }, { status: 201 })
+      return NextResponse.json({ success: true, checkoutUrl: result.data.authorization_url, reference, amountRequested: parsed.data.amount, estimatedPaystackFees: feeEstimate, estimatedAmountCharged: parsed.data.amount + feeEstimate }, { status: 201 })
     } catch (error) {
       await db.update(walletTransaction).set({ status: 'FAILED', updatedAt: new Date() })
         .where(eq(walletTransaction.reference, reference))

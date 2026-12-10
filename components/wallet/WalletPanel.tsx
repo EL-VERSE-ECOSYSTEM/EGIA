@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react'
 import { ArrowDownToLine, Loader2, LockKeyhole, ShieldAlert, Wallet } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
+import { estimatePaystackFeeNaira } from '@/lib/wallet/paystack-fees'
 
 type WalletData = {
   role: 'TEACHER' | 'SCHOOL_ADMIN' | 'PARENT' | 'STUDENT' | 'SUPER_ADMIN'
@@ -21,6 +22,9 @@ type WalletData = {
     type: string
     status: string
     amount: string
+    paystackFees: string | null
+    amountCharged: string | null
+    amountRequested: string | null
     platformFee: string
     createdAt: string
     reference: string
@@ -53,7 +57,7 @@ async function postJson(url: string, body: Record<string, string | number>, idem
 }
 
 const formatNaira = (amount: string | number) =>
-  `NGN ${Number(amount || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  `₦${Number(amount || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 export function WalletPanel() {
   const [data, setData] = useState<WalletData | null>(null)
@@ -188,6 +192,10 @@ export function WalletPanel() {
     window.location.assign(result.checkoutUrl)
   })
 
+  const walletCredit = Number(fundingAmount || 0)
+  const estimatedPaystackFee = estimatePaystackFeeNaira(walletCredit)
+  const estimatedTotal = walletCredit + estimatedPaystackFee
+
   const startOtp = async (mode: 'unlock' | 'reset') => {
     setBusy(true)
     setError('')
@@ -270,6 +278,15 @@ export function WalletPanel() {
               <h2 className="font-bold text-slate-900 dark:text-white">Fund {data.role === 'SCHOOL_ADMIN' ? 'school wallet' : 'wallet'}</h2>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="wallet-fund-amount">Amount (minimum NGN 100)</label>
               <input id="wallet-fund-amount" type="number" min={100} step={1} required value={fundingAmount} onChange={(event) => setFundingAmount(event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white" />
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Quick wallet funding amounts">
+                {[1_000, 5_000, 10_000, 20_000].map((amount) => <button key={amount} type="button" onClick={() => setFundingAmount(String(amount))} className="rounded-full border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">₦{amount.toLocaleString('en-NG')}</button>)}
+              </div>
+              <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-sm dark:bg-slate-950" aria-live="polite">
+                <div className="flex justify-between gap-3"><span>Wallet credit</span><span>{formatNaira(walletCredit)}</span></div>
+                <div className="flex justify-between gap-3"><span>Estimated Paystack fee</span><span>{formatNaira(estimatedPaystackFee)}</span></div>
+                <div className="flex justify-between gap-3 border-t border-slate-200 pt-1 font-bold dark:border-slate-700"><span>Total to pay</span><span>{formatNaira(estimatedTotal)}</span></div>
+                <p className="pt-1 text-xs text-slate-500 dark:text-slate-400">The fee is an estimate based on Paystack’s published local NGN rate. The confirmed fee appears in your transaction record; your wallet receives the Wallet Credit amount.</p>
+              </div>
               <button type="submit" disabled={busy} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500">
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <Wallet className="size-4" />} Continue to secure payment
               </button>
@@ -348,8 +365,8 @@ export function WalletPanel() {
         {visibleTransactions.length === 0 ? <p className="text-sm text-slate-500 dark:text-slate-400">{data.transactions.length === 0 ? 'No wallet transactions yet.' : `No ${transactionCategory.toLowerCase()} transactions yet.`}</p> : (
           <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
             {visibleTransactions.slice(0, 50).map((transaction) => (
-              <div key={transaction.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
-                <div><p className="font-semibold text-slate-900 dark:text-slate-100">{transaction.type.replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{new Date(transaction.createdAt).toLocaleString()} · {transaction.reference}</p></div>
+                <div key={transaction.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
+                <div><p className="font-semibold text-slate-900 dark:text-slate-100">{transaction.type.replaceAll('_', ' ')}</p><p className="text-xs text-slate-500">{new Date(transaction.createdAt).toLocaleString()} · {transaction.reference}</p>{transaction.type === 'WALLET_FUNDING' && transaction.amountCharged && <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Wallet credit {formatNaira(transaction.amountRequested || transaction.amount)} · Paystack fee {formatNaira(transaction.paystackFees || 0)} · Paid {formatNaira(transaction.amountCharged)}</p>}</div>
                 <div className="text-right"><p className="font-bold text-slate-900 dark:text-slate-100">{formatNaira(transaction.amount)}</p><p className="text-xs text-slate-500">{transaction.status}</p></div>
               </div>
             ))}

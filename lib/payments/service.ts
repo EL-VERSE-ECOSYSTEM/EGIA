@@ -12,6 +12,7 @@ import { completeLearnAiPurchase } from '@/lib/learn-ai'
 import { notifyPaymentConfirmed, notifyPaymentStatus } from '@/lib/payments/notifications'
 import { allocatePaymentAcrossInstallments } from '@/lib/payments/installments'
 import { calculateSchoolRegistrationTotal } from '@/lib/school-registration'
+import { matchesPaystackWalletFunding } from '@/lib/wallet/paystack-fees'
 
 export { validPaystackSignature, validatePaystackWebhook, paystackAmountMatches }
 
@@ -368,8 +369,14 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
         : walletFundingRec
           ? Number(walletFundingRec.amount)
           : (schoolRec || appRec) ? 30161.25 : undefined)
-    if (requiredAmount !== undefined && !paystackAmountMatches(data.amount, requiredAmount)) {
+    if (requiredAmount !== undefined && !walletFundingRec && !paystackAmountMatches(data.amount, requiredAmount)) {
       return { success: false, status: 'failed', schoolCode, schoolName, error: 'Verified payment amount does not match the required total.' }
+    }
+    const walletFeeBreakdown = walletFundingRec
+      ? matchesPaystackWalletFunding(data.amount, data.fees, Number(walletFundingRec.amount), data.requested_amount)
+      : null
+    if (walletFeeBreakdown && !walletFeeBreakdown.matches) {
+      return { success: false, status: 'failed', schoolCode, schoolName, error: 'Verified payment amount or fee does not match the wallet funding request.' }
     }
     if (data.reference !== reference) {
       return { success: false, status: 'failed', schoolCode, schoolName, error: 'Verified payment reference does not match.' }
@@ -415,6 +422,9 @@ export async function verifyPaystackPayment(params: PaymentVerificationParams) {
         }).where(eq(walletAccount.id, walletFundingRec.walletId))
         await tx.update(walletTransaction).set({
           status: 'SUCCESS',
+          paystackFees: walletFeeBreakdown?.feesNaira.toFixed(2),
+          amountCharged: walletFeeBreakdown?.amountChargedNaira.toFixed(2),
+          amountRequested: Number(pendingFunding.amount).toFixed(2),
           metadata: {
             ...(walletFundingRec.metadata as Record<string, unknown> | null || {}),
             paystackTransactionId: data.id?.toString() || null,
@@ -733,7 +743,13 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
     })
     if (walletFunding) {
       if (isSuccess) {
-        if (currency !== 'NGN' || !paystackAmountMatches(amountKobo, Number(walletFunding.amount))) {
+        const feeBreakdown = matchesPaystackWalletFunding(
+          amountKobo,
+          body.data?.fees,
+          Number(walletFunding.amount),
+          body.data?.requested_amount,
+        )
+        if (currency !== 'NGN' || !feeBreakdown.matches) {
           await recordEvent('REJECTED_AMOUNT')
           await completeIdempotencyKey(idempotencyKey, { success: true, event, reference })
           return { success: true, event, reference, note: 'Wallet funding amount or currency mismatch; balance was not credited' }
@@ -741,7 +757,18 @@ export async function processPaystackWebhook(rawBody: string, signature: string 
         await db.transaction(async (tx) => {
           await tx.execute(sql`SELECT id FROM public.wallet_account WHERE id = ${walletFunding.walletId} FOR UPDATE`)
           const [credited] = await tx.update(walletTransaction)
-            .set({ status: 'SUCCESS', updatedAt: new Date() })
+            .set({
+              status: 'SUCCESS',
+              paystackFees: feeBreakdown.feesNaira.toFixed(2),
+              amountCharged: feeBreakdown.amountChargedNaira.toFixed(2),
+              amountRequested: Number(walletFunding.amount).toFixed(2),
+              metadata: {
+                ...(walletFunding.metadata as Record<string, unknown> | null || {}),
+                paystackTransactionId: body.data?.id?.toString() || null,
+                verifiedAt: new Date().toISOString(),
+              },
+              updatedAt: new Date(),
+            })
             .where(and(
               eq(walletTransaction.id, walletFunding.id),
               eq(walletTransaction.status, 'PENDING'),
