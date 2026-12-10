@@ -21,7 +21,7 @@ import { sendSchoolAccountEmail } from '@/lib/mailer'
 import { initializePaystackPayment } from '@/lib/payments/service'
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
 import { createClient as createSupabaseAdminClient } from '@supabase/supabase-js'
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
@@ -185,6 +185,15 @@ export async function getBulkRegistrationSchools() {
   return db.select({ id: school.id, name: school.name, code: school.code }).from(school).orderBy(school.name)
 }
 
+export async function getBulkRegistrationParents(schoolSelection?: { schoolId: string; registrationCode: string }) {
+  const { school: schoolRecord } = await getSchoolAdminContext(schoolSelection)
+  return db.select({ email: userTable.email, firstName: parent.firstName, lastName: parent.lastName })
+    .from(parent)
+    .innerJoin(userTable, eq(parent.userId, userTable.id))
+    .where(eq(parent.schoolId, schoolRecord.id))
+    .orderBy(asc(parent.firstName), asc(parent.lastName))
+}
+
 function assertDepartmentAccess(actor: { role: string; adminLevel?: string | null; department?: string | null }, department: string) {
   if (actor.role.toUpperCase() === 'SCHOOL_ADMIN' && actor.adminLevel?.startsWith('HOD_')) {
     const assigned = actor.department?.trim().toLowerCase()
@@ -303,6 +312,21 @@ export async function registerSchoolMembersInBulk(input: unknown, schoolSelectio
   const teacherParentIdByEmail = new Map(
     records.teachers.filter((item) => item.isAlsoParent).map((item) => [item.email, randomUUID()]),
   )
+  const parentEmailsBeingCreated = new Set([...parentIdByEmail.keys(), ...teacherParentIdByEmail.keys()])
+  const requestedExistingParentEmails = [...new Set(records.students
+    .map((item) => item.parentEmail)
+    .filter((email): email is string => email !== undefined && !parentEmailsBeingCreated.has(email)))]
+  const existingParentRows = requestedExistingParentEmails.length
+    ? await db.select({ email: userTable.email, id: parent.id })
+      .from(parent)
+      .innerJoin(userTable, eq(parent.userId, userTable.id))
+      .where(and(eq(parent.schoolId, schoolId), inArray(userTable.email, requestedExistingParentEmails)))
+    : []
+  const existingParentIdByEmail = new Map(existingParentRows.map((record) => [record.email.toLowerCase(), record.id]))
+  const missingExistingParent = requestedExistingParentEmails.find((email) => !existingParentIdByEmail.has(email))
+  if (missingExistingParent) {
+    throw new Error(`No existing parent account for ${missingExistingParent} was found in this school.`)
+  }
   const teacherByEmail = new Map(records.teachers.map((item) => [item.email, { id: randomUUID(), userId: randomUUID() }]))
   const studentRows = await Promise.all(records.students.map(async (item) => ({
     item,
@@ -353,8 +377,8 @@ export async function registerSchoolMembersInBulk(input: unknown, schoolSelectio
     const parentEmail = studentRow.item.parentEmail
     const ownerEmail = wardOwner.get(admission)
     if (!parentEmail) throw new Error(`Choose a parent account for student admission number ${studentRow.admissionNumber}.`)
-    if (parentEmail && !parentIdByEmail.has(parentEmail) && !teacherParentIdByEmail.has(parentEmail)) {
-      throw new Error(`No bulk parent record was provided for ${parentEmail}.`)
+    if (parentEmail && !parentIdByEmail.has(parentEmail) && !teacherParentIdByEmail.has(parentEmail) && !existingParentIdByEmail.has(parentEmail)) {
+      throw new Error(`No parent account for ${parentEmail} was found in this school.`)
     }
     if (parentEmail && ownerEmail && parentEmail !== ownerEmail) throw new Error('Student and parent records have conflicting links.')
     if (parentEmail) wardOwner.set(admission, parentEmail)
@@ -448,7 +472,7 @@ export async function registerSchoolMembersInBulk(input: unknown, schoolSelectio
       const studentInserts = studentEnrollmentRows.map(({ item, id, admissionNumber, sessionId, termId }) => {
         const parentEmail = item.parentEmail || wardOwner.get(admissionNumber.toUpperCase())
         const parentId = parentEmail
-          ? parentIdByEmail.get(parentEmail) || teacherParentIdByEmail.get(parentEmail) || null
+          ? parentIdByEmail.get(parentEmail) || teacherParentIdByEmail.get(parentEmail) || existingParentIdByEmail.get(parentEmail) || null
           : null
         return {
           id, userId: null, schoolId, firstName: item.firstName, middleName: item.middleName || null,
@@ -565,14 +589,18 @@ export async function registerSchoolMembersInBulk(input: unknown, schoolSelectio
     parentCount: parentRows.length + teacherRows.filter(({ item }) => item.isAlsoParent).length,
     adminCount: adminRows.length,
     emailDeliveryFailures,
+    credentials: provisioned.map(({ email, password }) => ({ email, password })),
     admissionNumbers: studentRows.map(({ admissionNumber }) => admissionNumber),
     staffCodes: teacherRows.map(({ staffCode }) => staffCode),
     totalAmount,
   }
 }
 
-export async function retrySchoolRegistrationBatchPaymentAction(batchId: string) {
-  const { user: actor, school: schoolRecord } = await getSchoolAdminContext()
+export async function retrySchoolRegistrationBatchPaymentAction(
+  batchId: string,
+  schoolSelection?: { schoolId: string; registrationCode: string },
+) {
+  const { user: actor, school: schoolRecord } = await getSchoolAdminContext(schoolSelection)
   const batch = await db.query.schoolRegistrationBatches.findFirst({
     where: and(eq(schoolRegistrationBatches.id, batchId), eq(schoolRegistrationBatches.schoolId, schoolRecord.id)),
   })

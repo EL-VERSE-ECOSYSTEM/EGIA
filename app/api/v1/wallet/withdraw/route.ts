@@ -232,13 +232,24 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Paystack declined the payout; wallet funds were restored.' }, { status: 502 })
       }
       payoutStatus = transferStatus === 'SUCCESS' ? 'SUCCESS' : 'PENDING'
-      await db.update(walletTransaction)
+      const [finalized] = await db.update(walletTransaction)
         .set({
           status: payoutStatus,
           metadata: { currency: 'NGN', transferCode: result.data?.transfer_code || null },
           updatedAt: new Date(),
         })
-        .where(eq(walletTransaction.reference, reference))
+        .where(and(
+          eq(walletTransaction.reference, reference),
+          eq(walletTransaction.status, 'PENDING'),
+        ))
+        .returning({ status: walletTransaction.status })
+      if (!finalized) {
+        const current = await db.query.walletTransaction.findFirst({
+          where: eq(walletTransaction.reference, reference),
+          columns: { status: true },
+        })
+        if (current) payoutStatus = current.status
+      }
     } catch (error) {
       console.error('Paystack wallet transfer outcome is uncertain; funds remain reserved for reconciliation.', error)
       return NextResponse.json({
@@ -247,6 +258,15 @@ export async function POST(request: Request) {
         status: 'PENDING',
         message: 'Payout status is being confirmed. The reserved funds will remain unavailable until confirmation.',
       }, { status: 202 })
+    }
+
+    if (payoutStatus === 'FAILED' || payoutStatus === 'REVERSED') {
+      return NextResponse.json({
+        success: false,
+        reference,
+        status: payoutStatus,
+        message: 'Paystack finalized this payout as unsuccessful; the wallet has been restored.',
+      }, { status: 502 })
     }
 
     return NextResponse.json({

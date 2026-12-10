@@ -43,6 +43,7 @@
 - Wallet payout destinations are resolved with Paystack before confirmation, re-resolved before recipient creation, and account numbers are encrypted at rest. Changing an existing destination requires the wallet PIN and an emailed one-time code.
 - Wallet transfers remain reserved while Paystack reports a pending/uncertain result. The `transfer.success`, `transfer.failed`, and `transfer.reversed` webhook events are idempotently finalized; failed or reversed payouts return the debit to the wallet.
 - GitHub Actions invokes `/api/cron/paystack-transfers` every five minutes. Configure `CRON_SECRET` as a repository secret and `VERCEL_URL` as a repository variable; the job verifies provider status before changing a pending payout.
+- A paid student-registration batch exposes a one-time credentials CSV to the batch creator's school administrators or a Super Admin. The CSV is generated from the batch's validated account list and `BULK_DEFAULT_PASSWORD`; the password is not written into the batch payload.
 
 ## Wallet funding fee reconciliation
 
@@ -89,6 +90,7 @@
 | 33 | Carousel advances with invalid fields | Save & Next is blocked and focuses/highlights the first invalid required field. |
 | 34 | Reduced-motion preference | Carousel transition becomes a fade. |
 | 35 | Deposit role restrictions | Parent, Teacher, and School Admin can initialize wallet funding; Student requests are rejected. Preserve the existing Super Admin personal wallet and its current access. |
+| 36 | One-time student credentials CSV | Before payment, the download is unavailable; after verified payment, an authorized school administrator or Super Admin can download credentials once, and a second download is rejected. |
 
 ## CBT fee eligibility and reminders
 

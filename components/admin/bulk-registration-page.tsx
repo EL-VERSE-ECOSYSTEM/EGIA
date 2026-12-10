@@ -13,7 +13,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
-import { getBulkRegistrationSchools, registerSchoolMembersInBulk, retrySchoolRegistrationBatchPaymentAction } from '@/app/actions/school-bulk-registration'
+import { getBulkRegistrationParents, getBulkRegistrationSchools, registerSchoolMembersInBulk, retrySchoolRegistrationBatchPaymentAction } from '@/app/actions/school-bulk-registration'
+import { downloadCsv } from '@/lib/download-csv'
 
 type RoleKey = 'students' | 'teachers' | 'parents' | 'admins'
 type RegistrationRecord = Record<string, unknown>
@@ -21,10 +22,12 @@ type RegistrationResult = {
   batchId: string | null; checkoutUrl: string | null; paymentInitializationFailed: boolean
   admissionNumbers: string[]; staffCodes: string[]; studentCount: number; teacherCount: number
   parentCount: number; adminCount: number; totalAmount: number; emailDeliveryFailures: string[]
+  credentials: Array<{ email: string; password: string }>
 }
 type StudentCharge = { name: string }
 type SchoolOption = { id: string; name: string; code: string }
-type FieldConfig = { name: string; label: string; kind?: 'select' | 'date' | 'textarea' | 'list' | 'checkbox'; required?: boolean; options?: string[]; placeholder?: string }
+type FieldConfig = { name: string; label: string; kind?: 'select' | 'date' | 'textarea' | 'list' | 'checkbox' | 'parent'; required?: boolean; options?: string[]; placeholder?: string }
+type ParentOption = { email: string; firstName: string; lastName: string }
 
 const { useUploadThing } = generateReactHelpers<OurFileRouter>()
 const ROLE_CONFIG: Record<RoleKey, { label: string; singular: string; icon: typeof Users; fields: FieldConfig[] }> = {
@@ -34,7 +37,7 @@ const ROLE_CONFIG: Record<RoleKey, { label: string; singular: string; icon: type
     { name: 'class', label: 'Class', kind: 'select', required: true, options: ['Primary 3', 'Primary 4', 'Primary 5', 'Primary 6', 'Basic 5', 'Basic 6', 'JSS1', 'JSS2', 'JSS3', 'SSS1', 'SSS2', 'SSS3'] },
     { name: 'department', label: 'Department' }, { name: 'dateOfBirth', label: 'Date of birth', kind: 'date', required: true }, { name: 'dateOfResumption', label: 'Resumption date', kind: 'date', required: true },
     { name: 'academicSession', label: 'Academic session', required: true, placeholder: '2026/2027' }, { name: 'term', label: 'Term', kind: 'select', required: true, options: ['First Term', 'Second Term', 'Third Term'] },
-    { name: 'subjectsDone', label: 'Subjects', kind: 'list', required: true, placeholder: 'Mathematics, English, Basic Science' }, { name: 'parentEmail', label: 'Parent email', placeholder: 'Must belong to a parent in this batch' },
+    { name: 'subjectsDone', label: 'Subjects', kind: 'list', required: true, placeholder: 'Mathematics, English, Basic Science' }, { name: 'parentEmail', label: 'Linked parent', kind: 'parent', required: true, placeholder: 'Search a parent by name or email' },
   ] },
   teachers: { label: 'Teachers', singular: 'teacher', icon: BriefcaseBusiness, fields: [
     { name: 'firstName', label: 'First name', required: true }, { name: 'lastName', label: 'Last name', required: true }, { name: 'gender', label: 'Gender', kind: 'select', required: true, options: ['Male', 'Female'] },
@@ -101,9 +104,15 @@ export function BulkRegistrationPage({ superAdminMode = false }: { superAdminMod
   const [checkout, setCheckout] = useState<string | null>(null)
   const [checkoutStudents, setCheckoutStudents] = useState<StudentCharge[]>([])
   const [schools, setSchools] = useState<SchoolOption[]>([])
+  const [parentOptions, setParentOptions] = useState<ParentOption[]>([])
+  const [credentials, setCredentials] = useState<Array<{ email: string; password: string }>>([])
   const [selectedSchoolId, setSelectedSchoolId] = useState('')
+  const swipeStart = useRef<{ x: number; y: number } | null>(null)
   const totalRecords = useMemo(() => Object.values(records).reduce((sum, items) => sum + items.length, 0), [records])
   const config = ROLE_CONFIG[activeRole]
+  const activeRecords = records[activeRole]
+  const personPosition = editing?.role === activeRole ? editing.index + 1 : activeRecords.length + 1
+  const progressSteps = Math.max(activeRecords.length + 1, 1)
 
   useEffect(() => {
     if (!superAdminMode) return
@@ -112,19 +121,59 @@ export function BulkRegistrationPage({ superAdminMode = false }: { superAdminMod
     })
   }, [superAdminMode])
 
+  useEffect(() => {
+    const selectedSchool = schools.find((school) => school.id === selectedSchoolId)
+    if (superAdminMode && !selectedSchool) {
+      setParentOptions([])
+      return
+    }
+    let active = true
+    void getBulkRegistrationParents(
+      superAdminMode && selectedSchool
+        ? { schoolId: selectedSchool.id, registrationCode: selectedSchool.code }
+        : undefined,
+    ).then((parents) => { if (active) setParentOptions(parents) }).catch((error: unknown) => {
+      if (!active) return
+      setParentOptions([])
+      toast.error(error instanceof Error ? error.message : 'Parent accounts could not be loaded.')
+    })
+    return () => { active = false }
+  }, [superAdminMode, selectedSchoolId, schools])
+
   const updateDraft = (name: string, value: unknown) => setDraft((current) => ({ ...current, [name]: value }))
   const completePerson = () => {
     const missing = config.fields.filter((field) => field.required && !String(draft[field.name] ?? '').trim())
-    if (missing.length) { toast.error(`Complete: ${missing.map((field) => field.label).join(', ')}.`); return }
+    if (missing.length) {
+      toast.error(`Complete: ${missing[0].label}.`)
+      document.getElementById(`field-${missing[0].name}`)?.focus()
+      return
+    }
     if (!String(draft.profileImage ?? '')) { toast.error('Add a passport photograph before continuing.'); return }
-    if (draft.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(draft.email).trim())) { toast.error('Enter a valid email address.'); return }
+    const email = String(draft.email ?? '').trim().toLowerCase()
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast.error('Enter a valid email address.'); document.getElementById('field-email')?.focus(); return }
+    if (email && Object.entries(records).some(([role, roleRecords]) => roleRecords.some((record, index) =>
+      String(record.email || '').toLowerCase() === email && !(editing?.role === role && editing.index === index),
+    ))) { toast.error('This email is already used by another person in the batch.'); document.getElementById('field-email')?.focus(); return }
+    const phoneNumber = String(draft.phoneNumber || '').trim()
+    if (phoneNumber && (phoneNumber.length < 10 || phoneNumber.length > 20)) { toast.error('Enter a valid phone number.'); document.getElementById('field-phoneNumber')?.focus(); return }
+    const parentEmail = String(draft.parentEmail || '').trim().toLowerCase()
+    const parentExists = parentOptions.some((option) => option.email.toLowerCase() === parentEmail)
+      || records.parents.some((record) => String(record.email || '').toLowerCase() === parentEmail)
+      || records.teachers.some((record) => Boolean(record.isAlsoParent) && String(record.email || '').toLowerCase() === parentEmail)
+    if (activeRole === 'students' && !parentExists) { toast.error('Choose a parent account in this school.'); document.getElementById('field-parentEmail')?.focus(); return }
     if (totalRecords >= 100 && !editing) { toast.error('A registration batch can contain up to 100 people.'); return }
-    const person = { ...draft, email: String(draft.email ?? '').trim().toLowerCase() }
+    const person = { ...draft, email }
     if (editing) {
       setRecords((current) => ({ ...current, [editing.role]: current[editing.role].map((item, index) => index === editing.index ? person : item) }))
-      setEditing(null)
-      setDraft({ type: 'FULL_TIME', isAlsoParent: false })
-      toast.success('Registration updated in the batch.')
+      const nextIndex = editing.index + 1
+      if (nextIndex < records[editing.role].length) {
+        setEditing({ role: editing.role, index: nextIndex })
+        setDraft({ ...records[editing.role][nextIndex] })
+      } else {
+        setEditing(null)
+        setDraft({ type: 'FULL_TIME', isAlsoParent: false })
+      }
+      toast.success('Registration saved.')
       return
     }
     setRecords((current) => ({ ...current, [activeRole]: [...current[activeRole], person] }))
@@ -138,6 +187,19 @@ export function BulkRegistrationPage({ superAdminMode = false }: { superAdminMod
     setActiveRole(role); setEditing({ role, index }); setDraft({ ...records[role][index] });
     document.getElementById('person-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
+  const openPreviousCard = () => {
+    if (editing?.role === activeRole && editing.index > 0) {
+      editPerson(activeRole, editing.index - 1)
+      return
+    }
+    if (!editing && activeRecords.length > 0) editPerson(activeRole, activeRecords.length - 1)
+  }
+  const duplicatePrevious = () => {
+    const previous = activeRecords.at(-1)
+    if (!previous) return
+    setDraft({ ...previous, firstName: '', middleName: '', lastName: '', email: '', profileImage: '', type: previous.type || 'FULL_TIME', isAlsoParent: false })
+    setEditing(null)
+  }
   const changeRole = (role: RoleKey) => { if (editing) return; setActiveRole(role); setDraft({ type: 'FULL_TIME', isAlsoParent: false }) }
 
   const startRegistration = async () => {
@@ -149,6 +211,7 @@ export function BulkRegistrationPage({ superAdminMode = false }: { superAdminMod
       const selectedSchool = schools.find((school) => school.id === selectedSchoolId)
       const response = await registerSchoolMembersInBulk(records, superAdminMode && selectedSchool ? { schoolId: selectedSchool.id, registrationCode: selectedSchool.code } : undefined)
       setResult(response); setRecords(emptyRecords()); setDraft({ type: 'FULL_TIME', isAlsoParent: false })
+      setCredentials(response.credentials)
       setCheckoutStudents(studentsForPayment)
       setCheckout(response.checkoutUrl)
       if (response.paymentInitializationFailed) toast.error('The student batch is saved, but checkout could not start. Retry below.')
@@ -160,7 +223,16 @@ export function BulkRegistrationPage({ superAdminMode = false }: { superAdminMod
   const retryPayment = async () => {
     if (!result?.batchId) return
     setRetrying(true)
-    try { const response = await retrySchoolRegistrationBatchPaymentAction(result.batchId); setCheckout(response.checkoutUrl) }
+    try {
+      const selectedSchool = schools.find((school) => school.id === selectedSchoolId)
+      const response = await retrySchoolRegistrationBatchPaymentAction(
+        result.batchId,
+        superAdminMode && selectedSchool
+          ? { schoolId: selectedSchool.id, registrationCode: selectedSchool.code }
+          : undefined,
+      )
+      setCheckout(response.checkoutUrl)
+    }
     catch (error) { toast.error(error instanceof Error ? error.message : 'Payment could not be started.') }
     finally { setRetrying(false) }
   }
@@ -179,18 +251,27 @@ export function BulkRegistrationPage({ superAdminMode = false }: { superAdminMod
     </section>
 
     <div id="person-form" className="grid scroll-mt-6 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-      <Card className="overflow-hidden rounded-3xl border-slate-200 shadow-sm"><div className="border-b border-slate-100 px-5 py-5 sm:px-7"><div className="flex items-center justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-indigo-700">{editing ? 'Edit batch entry' : `Person ${totalRecords + 1}`}</p><h2 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">{editing ? `Update ${ROLE_CONFIG[editing.role].singular}` : 'Add a person'}</h2></div><span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">{totalRecords} added</span></div>
+      <Card className="overflow-hidden rounded-3xl border-slate-200 shadow-sm"><div className="border-b border-slate-100 px-5 py-5 sm:px-7"><div className="flex items-center justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-indigo-700">{editing ? `Edit ${ROLE_CONFIG[editing.role].singular}` : `${ROLE_CONFIG[activeRole].singular} ${personPosition} of ${progressSteps}`}</p><h2 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">{editing ? `Update ${ROLE_CONFIG[editing.role].singular}` : 'Add a person'}</h2></div><span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">{totalRecords} added</span></div>
+        <div className="mt-4 flex items-center gap-2" aria-label={`${Math.max(0, personPosition - 1)} of ${progressSteps} ${ROLE_CONFIG[activeRole].label.toLowerCase()} complete`}>
+          {Array.from({ length: progressSteps }, (_, index) => <span key={index} className={`size-2.5 rounded-full ${index < personPosition - 1 ? 'bg-emerald-600' : index === personPosition - 1 ? 'bg-indigo-700 ring-4 ring-indigo-100' : 'bg-slate-200'}`} />)}
+          <span className="ml-1 text-xs text-slate-500">{Math.max(0, personPosition - 1)} completed</span>
+        </div>
         {!editing && <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">{(Object.keys(ROLE_CONFIG) as RoleKey[]).map((key) => { const Icon = ROLE_CONFIG[key].icon; return <button type="button" key={key} onClick={() => changeRole(key)} className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border px-2 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${activeRole === key ? 'border-indigo-700 bg-indigo-50 text-indigo-800' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}><Icon className="size-4" />{ROLE_CONFIG[key].label}</button> })}</div>}
-      </div><CardContent className={`space-y-6 p-5 transition duration-300 motion-reduce:duration-150 sm:p-7 ${flipping ? '-translate-x-8 opacity-0 motion-reduce:translate-x-0' : 'translate-x-0 opacity-100'}`}>
+      </div><CardContent onTouchStart={(event) => { const touch = event.changedTouches[0]; if (touch) swipeStart.current = { x: touch.clientX, y: touch.clientY } }} onTouchEnd={(event) => { const touch = event.changedTouches[0]; const start = swipeStart.current; swipeStart.current = null; if (!touch || !start) return; const deltaX = touch.clientX - start.x; const deltaY = touch.clientY - start.y; if (Math.abs(deltaX) < 80 || Math.abs(deltaX) < Math.abs(deltaY)) return; if (deltaX < 0) completePerson(); else openPreviousCard() }} className={`space-y-6 p-5 transition duration-300 motion-reduce:duration-150 sm:p-7 ${flipping ? '-translate-x-8 opacity-0 motion-reduce:translate-x-0' : 'translate-x-0 opacity-100'}`}>
         <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">{config.fields.map((field) => <div key={field.name} className={field.kind === 'textarea' ? 'sm:col-span-2' : ''}>
           {field.kind === 'checkbox' ? <label className="flex min-h-11 items-center gap-3 rounded-xl border border-slate-200 px-3 text-sm text-slate-700"><input type="checkbox" checked={Boolean(draft[field.name])} onChange={(event) => updateDraft(field.name, event.target.checked)} className="size-4 accent-indigo-700" />{field.label}</label> : <><Label htmlFor={`field-${field.name}`} className="mb-1.5 block text-sm font-medium text-slate-700">{field.label}{field.required && <span className="ml-1 text-rose-600">*</span>}</Label>
-            {field.kind === 'select' ? <select id={`field-${field.name}`} required={field.required} value={String(draft[field.name] ?? (field.name === 'type' ? 'FULL_TIME' : ''))} onChange={(event) => updateDraft(field.name, event.target.value)} className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"><option value="">Select {field.label.toLowerCase()}</option>{field.options?.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}</select>
+            {field.kind === 'parent' ? <>
+              <input id={`field-${field.name}`} type="search" list="bulk-parent-options" required={field.required} value={String(draft[field.name] ?? '')} onChange={(event) => updateDraft(field.name, event.target.value.trim().toLowerCase())} placeholder={field.placeholder} className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm outline-none placeholder:text-slate-400 focus-visible:ring-2 focus-visible:ring-indigo-600" />
+              <datalist id="bulk-parent-options">{parentOptions.map((parentOption) => <option key={parentOption.email} value={parentOption.email}>{parentOption.firstName} {parentOption.lastName}</option>)}</datalist>
+              {String(draft[field.name] || '').length > 0 && !parentOptions.some((parentOption) => parentOption.email.toLowerCase() === String(draft[field.name]).toLowerCase()) && <p className="mt-1 text-xs text-amber-800">No matching parent account in this school. Ask them to register first.</p>}
+              {parentOptions.length === 0 && <p className="mt-1 text-xs text-amber-800">No parent accounts were found in this school.</p>}
+            </> : field.kind === 'select' ? <select id={`field-${field.name}`} required={field.required} value={String(draft[field.name] ?? (field.name === 'type' ? 'FULL_TIME' : ''))} onChange={(event) => updateDraft(field.name, event.target.value)} className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"><option value="">Select {field.label.toLowerCase()}</option>{field.options?.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}</select>
               : field.kind === 'textarea' ? <textarea id={`field-${field.name}`} value={String(draft[field.name] ?? '')} onChange={(event) => updateDraft(field.name, event.target.value)} rows={3} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-indigo-600" />
                 : <input id={`field-${field.name}`} required={field.required} type={field.kind === 'date' ? 'date' : field.name === 'email' ? 'email' : 'text'} value={field.kind === 'list' ? Array.isArray(draft[field.name]) ? (draft[field.name] as string[]).join(', ') : '' : String(draft[field.name] ?? '')} onChange={(event) => updateDraft(field.name, field.kind === 'list' ? event.target.value.split(',').map((item) => item.trim()).filter(Boolean) : event.target.value)} placeholder={field.placeholder} className="min-h-11 w-full rounded-xl border border-slate-300 px-3 text-sm outline-none placeholder:text-slate-400 focus-visible:ring-2 focus-visible:ring-indigo-600" />}</>}
         </div>)}</div>
         <PassportPhoto value={String(draft.profileImage ?? '')} onChange={(url) => updateDraft('profileImage', url)} />
-        {activeRole === 'students' && <p className="rounded-xl bg-indigo-50 px-4 py-3 text-xs leading-5 text-indigo-900">Add the parent to this batch too, then enter the same parent email here. You can add people in any order.</p>}
-        <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-between"><Button type="button" variant="ghost" disabled={!editing} onClick={() => { setEditing(null); setDraft({ type: 'FULL_TIME', isAlsoParent: false }) }} className="gap-2">{editing && <><ChevronLeft className="size-4" />Cancel edit</>}</Button><Button type="button" onClick={completePerson} disabled={flipping} className="min-h-11 gap-2 bg-[#172f63] px-5 text-white hover:bg-[#203e7d]">{editing ? <><Check className="size-4" />Save changes</> : <>Add person to batch<ChevronRight className="size-4" /></>}</Button></div>
+        {activeRole === 'students' && <p className="rounded-xl bg-indigo-50 px-4 py-3 text-xs leading-5 text-indigo-900">Link each student to a parent account in this school. If the parent is not listed, ask them to register first.</p>}
+        <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between"><Button type="button" variant="ghost" disabled={!((editing?.role === activeRole && editing.index > 0) || (!editing && activeRecords.length > 0))} onClick={openPreviousCard} className="gap-2"><ChevronLeft className="size-4" />Previous</Button><div className="flex flex-col gap-2 sm:flex-row">{!editing && activeRecords.length > 0 && <Button type="button" variant="outline" onClick={duplicatePrevious} className="min-h-11">Duplicate previous</Button>}<Button type="button" onClick={completePerson} disabled={flipping} className="min-h-11 gap-2 bg-[#172f63] px-5 text-white hover:bg-[#203e7d]">{editing ? <><Check className="size-4" />Save & Next</> : <>Save & Next<ChevronRight className="size-4" /></>}</Button></div></div>
       </CardContent></Card>
 
       <Card className="h-fit rounded-3xl border-slate-200 shadow-sm"><div className="flex items-center justify-between border-b border-slate-100 px-5 py-5"><div><h2 className="font-semibold text-slate-900">Batch list</h2><p className="mt-1 text-xs text-slate-500">Review or edit before registering</p></div><span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-800">{totalRecords}/100</span></div>
@@ -202,6 +283,7 @@ export function BulkRegistrationPage({ superAdminMode = false }: { superAdminMod
 
     {result && result.studentCount > 0 && <Card className="rounded-3xl border-indigo-200 bg-indigo-50/50"><CardContent className="space-y-4 p-5 sm:p-7"><div><p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">Payment required to activate students</p><h2 className="mt-1 text-xl font-semibold text-slate-900">Review student registration charges</h2><p className="mt-1 text-sm text-slate-600">Student accounts remain pending until Paystack confirms this payment.</p></div><div className="overflow-hidden rounded-2xl border border-slate-200 bg-white"><div className="grid grid-cols-[1fr_auto_auto] gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-500"><span>Student / pupil</span><span className="text-right">Base + fee</span><span className="text-right">Total</span></div>{checkoutStudents.map((person, index) => <div key={`${person.name}-${index}`} className="grid grid-cols-[1fr_auto_auto] items-center gap-3 border-b border-slate-100 px-4 py-3 text-sm last:border-0"><span className="truncate font-medium text-slate-800">{person.name}</span><span className="text-right text-xs text-slate-500">₦2,000 + ₦161.25</span><span className="text-right font-semibold tabular-nums text-slate-900">₦2,161.25</span></div>)}<div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-4"><span className="font-semibold text-slate-800">Total due for {result.studentCount} student{result.studentCount === 1 ? '' : 's'}</span><span className="text-lg font-bold tabular-nums text-indigo-900">₦{result.totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</span></div></div>{checkout ? <Button type="button" onClick={() => window.location.assign(checkout)} className="min-h-12 w-full gap-2 bg-[#172f63] text-white hover:bg-[#203e7d]">Pay ₦{result.totalAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })} with Paystack</Button> : result.paymentInitializationFailed && result.batchId ? <Button onClick={retryPayment} disabled={retrying} className="min-h-12 w-full">{retrying ? <><LoaderCircle className="mr-2 size-4 animate-spin" />Preparing checkout</> : 'Retry secure checkout'}</Button> : null}</CardContent></Card>}
     {result && <Card className="rounded-2xl border-emerald-200 bg-emerald-50/60"><CardContent className="space-y-3 p-5"><h2 className="font-semibold text-emerald-950">{result.studentCount > 0 ? 'Student batch saved — payment pending' : 'Registration complete'}</h2><p className="text-sm text-emerald-900">{result.studentCount} student enrollments, {result.teacherCount} teachers, {result.parentCount} parents, and {result.adminCount} administrators processed.</p>{result.emailDeliveryFailures.length > 0 && <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">Welcome emails failed for: {result.emailDeliveryFailures.join(', ')}. These users need a password reset before signing in.</p>}{result.admissionNumbers.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Admission numbers:</strong> {result.admissionNumbers.join(', ')}</p>}{result.staffCodes.length > 0 && <p className="break-all text-sm text-slate-700"><strong>Staff IDs:</strong> {result.staffCodes.join(', ')}</p>}{result.studentCount > 0 && <p className="text-sm font-medium text-amber-800">Student sign-in accounts are provisioned only after Paystack confirms the batch payment.</p>}</CardContent></Card>}
+    {credentials.length > 0 && <Card className="rounded-2xl border-indigo-200 bg-indigo-50/60"><CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between"><div><h2 className="font-semibold text-indigo-950">Temporary credentials</h2><p className="mt-1 text-sm text-indigo-900">Download this file now. Passwords are only held in this page session and are not stored in the registration batch.</p></div><Button type="button" onClick={() => { downloadCsv('bulk-registration-credentials.csv', [['Email', 'Temporary password'], ...credentials.map((credential) => [credential.email, credential.password])]); setCredentials([]) }}>Download credentials CSV</Button></CardContent></Card>}
     <footer className="border-t border-slate-200 pt-5 text-xs leading-5 text-slate-500">{totalRecords === 0 ? 'Add at least one person to prepare a registration batch.' : `${totalRecords} ${totalRecords === 1 ? 'person' : 'people'} will be validated and registered together.`}</footer>
   </main></DashboardLayout>
 }

@@ -125,7 +125,9 @@ function PaymentReturnContent() {
               {state === 'success' ? (
                 <>
                   <button onClick={handlePrintReceipt} className="flex h-12 flex-1 items-center justify-center rounded-2xl border border-slate-700 bg-slate-800 text-xs font-black text-white transition hover:bg-slate-700">Print receipt</button>
-                  <Link href="/dashboard/parent/payments/history" className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-emerald-600 text-xs font-black text-white shadow-lg transition hover:bg-emerald-500">View payment history</Link>
+                  {reference.startsWith('EL-BULK-REG-')
+                    ? <a href={`/api/v1/admin/bulk-enroll/${encodeURIComponent(reference)}/credentials`} className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-emerald-600 text-xs font-black text-white shadow-lg transition hover:bg-emerald-500">Download one-time credentials CSV</a>
+                    : <Link href="/dashboard/parent/payments/history" className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-emerald-600 text-xs font-black text-white shadow-lg transition hover:bg-emerald-500">View payment history</Link>}
                 </>
               ) : state === 'pending' ? (
                 <>

@@ -752,6 +752,7 @@ export const schoolRegistrationBatches = pgTable('school_registration_batches', 
   studentCount: integer('student_count').notNull(),
   amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
   payload: jsonb('payload').notNull().default(sql`'{}'::jsonb`),
+  credentialsDownloadedAt: timestamp('credentials_downloaded_at', { withTimezone: true }),
   status: text('status').notNull().default('PENDING'), // PENDING, PROCESSING, PAID, PARTIAL_FAILURE, FAILED
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

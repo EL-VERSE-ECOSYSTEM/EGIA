@@ -1,7 +1,7 @@
 'use server'
 
 import { cookies } from 'next/headers'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { user as userTable } from '@/lib/db/schema'
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
@@ -33,7 +33,12 @@ export async function changeTemporaryPasswordAction(currentPasswordInput: string
     where: eq(userTable.id, data.user.id),
     columns: { mustChangePassword: true, email: true, name: true },
   })
-  if (!profile?.mustChangePassword || data.user.app_metadata?.must_change_password !== true) {
+  if (!profile) return { success: false as const, error: 'Account profile was not found.' }
+  // Either store can remain authoritative after a partial failure. Keep the
+  // action retryable if the password changed but a later write did not finish.
+  const requiresPasswordChange = profile.mustChangePassword
+    || data.user.app_metadata?.must_change_password === true
+  if (!requiresPasswordChange) {
     return { success: false as const, error: 'This account does not require a temporary password change.' }
   }
 
@@ -49,6 +54,12 @@ export async function changeTemporaryPasswordAction(currentPasswordInput: string
   const { error: updateError } = await supabase.auth.updateUser({ password: parsed.data })
   if (updateError) return { success: false as const, error: updateError.message }
 
+  // Clear the database flag while the Supabase app-metadata gate is still on.
+  // A failure here leaves the user blocked and able to retry with the new password.
+  await db.update(userTable)
+    .set({ mustChangePassword: false, firstLoginAt: sql`coalesce(${userTable.firstLoginAt}, now())`, updatedAt: new Date() })
+    .where(eq(userTable.id, data.user.id))
+
   const admin = createSupabaseAdminClient(getSupabaseUrl(), secretKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   })
@@ -60,10 +71,6 @@ export async function changeTemporaryPasswordAction(currentPasswordInput: string
     console.error('Could not clear forced-password-change account metadata.', { userId: data.user.id, error: metadataError })
     return { success: false as const, error: 'Your password was updated, but account activation could not be completed. Please retry.' }
   }
-
-  await db.update(userTable)
-    .set({ mustChangePassword: false, firstLoginAt: new Date(), updatedAt: new Date() })
-    .where(eq(userTable.id, data.user.id))
 
   const { error: refreshError } = await supabase.auth.refreshSession()
   if (refreshError) {
