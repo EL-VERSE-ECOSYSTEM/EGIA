@@ -17,6 +17,7 @@ import {
 } from '@/lib/db/schema'
 import { generateSequentialAdmissionNumber, generateSequentialStaffCode } from '@/lib/admission'
 import { calculateSchoolRegistrationTotal, SCHOOL_REGISTRATION_PROCESSING_FEE_NGN } from '@/lib/school-registration'
+import { generateSchoolCode } from '@/app/actions/school'
 import { sendSchoolAccountEmail } from '@/lib/mailer'
 import { initializePaystackPayment } from '@/lib/payments/service'
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
@@ -183,6 +184,69 @@ export async function getBulkRegistrationSchools() {
   const session = await auth.getSession()
   if (!session?.user || session.user.role.toUpperCase() !== 'SUPER_ADMIN') throw new Error('Only Super Admins can select a school for bulk registration.')
   return db.select({ id: school.id, name: school.name, code: school.code }).from(school).orderBy(school.name)
+}
+
+const bulkSchoolSchema = z.object({
+  name: z.string().trim().min(2).max(160), location: z.string().trim().min(2).max(300),
+  registeredClasses: z.array(z.string().trim().min(1).max(40)).min(1).max(30),
+  allowParents: z.boolean(), adminName: z.string().trim().min(2).max(120),
+  adminPhone: z.string().trim().min(7).max(25), adminEmail: emailField,
+  adminGender: z.enum(['Male', 'Female']), adminLevel: z.literal('PRIMARY_ADMIN'),
+  proofOfAddressType: z.enum(['ELECTRICITY_BILL', 'WATER_BILL', 'TENANCY_AGREEMENT', 'OTHER']),
+  proofOfAddressFileUrl: safeHttpsUrlField, logoUrl: safeHttpsUrlField, logoPath: z.string().max(2048).optional().default(''),
+})
+
+export async function registerSchoolsInBulk(input: unknown) {
+  const session = await auth.getSession()
+  if (!session?.user || session.user.role.toUpperCase() !== 'SUPER_ADMIN') throw new Error('Only Super Admins can bulk register schools.')
+  const parsed = z.array(bulkSchoolSchema).min(1).max(100).safeParse(input)
+  if (!parsed.success) throw new Error(parsed.error.issues[0]?.message || 'Invalid school registration data.')
+  const rows = parsed.data
+  const emails = rows.map((row) => row.adminEmail)
+  if (new Set(emails).size !== emails.length) throw new Error('Each school administrator must use a unique email address.')
+  const existing = await db.select({ email: userTable.email }).from(userTable).where(inArray(userTable.email, emails))
+  if (existing.length) throw new Error(`An account already exists for ${existing[0].email}.`)
+  const limit = rateLimit(`super-admin-school-bulk:${session.user.id}`, 5, 60 * 60)
+  if (!limit.allowed) throw new Error('Too many school batches. Please wait before trying again.')
+  const secret = getSupabaseSecretKey()
+  if (!secret) throw new Error('Account provisioning is unavailable because Supabase authentication is not configured.')
+  const supabase = createSupabaseAdminClient(getSupabaseUrl(), secret, { auth: { autoRefreshToken: false, persistSession: false } })
+  const password = 'default123'
+  const now = new Date()
+  const created: string[] = []
+  const prepared = rows.map((row) => ({ row, schoolId: randomUUID(), userId: randomUUID(), code: null as string | null }))
+  try {
+    for (const item of prepared) {
+      item.code = await generateSchoolCode(item.row.name)
+      const result = await supabase.auth.admin.createUser({
+        id: item.userId, email: item.row.adminEmail, password, email_confirm: true,
+        user_metadata: { full_name: item.row.adminName, role: 'SCHOOL_ADMIN', school_id: item.schoolId, must_change_password: true },
+        app_metadata: { must_change_password: true },
+      })
+      if (result.error || !result.data.user) throw new Error(result.error?.message || `Could not create ${item.row.adminEmail}.`)
+      created.push(item.userId)
+    }
+    await db.transaction(async (tx) => {
+      for (const { row, schoolId, userId, code } of prepared) {
+        await tx.insert(school).values({ id: schoolId, name: row.name, code: code!, location: row.location,
+          registeredClasses: row.registeredClasses, allowParents: row.allowParents, adminName: row.adminName,
+          adminPhone: row.adminPhone, adminEmail: row.adminEmail, paymentStatus: 'PAID', paymentReference: `SA-BULK-${randomUUID()}`,
+          registrationPaidAt: now, registrationDueDate: new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000),
+          logoUrl: row.logoUrl || null, logoPath: row.logoPath || null, logoUploadedAt: row.logoUrl ? now : null, createdAt: now, updatedAt: now })
+        await tx.insert(userTable).values({ id: userId, email: row.adminEmail, name: row.adminName, schoolId, gender: row.adminGender,
+          adminLevel: 'PRIMARY_ADMIN', mustChangePassword: true, lastIdentityAt: now, updatedAt: now })
+        await tx.insert(userRole).values({ id: randomUUID(), userId, role: 'SCHOOL_ADMIN' })
+        await tx.insert(schoolAdminRoles).values({ id: randomUUID(), schoolId, userId, level: 'PRIMARY_ADMIN', isActive: true,
+          approvedBy: session.user.id, approvedAt: now, createdAt: now })
+      }
+    })
+  } catch (error) {
+    for (const userId of created) await supabase.auth.admin.deleteUser(userId)
+    throw error
+  }
+  revalidatePath('/dashboard/super-admin/schools')
+  revalidatePath('/dashboard/super-admin/overview')
+  return { count: prepared.length, schools: prepared.map(({ row, code }) => ({ name: row.name, code: code!, adminEmail: row.adminEmail, password })) }
 }
 
 export async function getBulkRegistrationParents(schoolSelection?: { schoolId: string; registrationCode: string }) {
