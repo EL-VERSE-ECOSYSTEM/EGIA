@@ -216,6 +216,7 @@ export async function POST(request: Request) {
           reference,
         }),
         cache: 'no-store',
+        signal: AbortSignal.timeout(15_000),
       })
       const result = await response.json() as {
         status?: boolean
@@ -223,6 +224,21 @@ export async function POST(request: Request) {
       data?: { status?: string; transfer_code?: string }
       }
       if (!response.ok || !result.status) {
+        // A provider-side 5xx can happen after the transfer was accepted. Keep
+        // the debit reserved and let /transfer/verify reconcile it instead of
+        // making the same funds available for a second payout.
+        if (response.status >= 500) {
+          console.error('Paystack returned an uncertain wallet transfer response; funds remain reserved for reconciliation.', {
+            reference,
+            status: response.status,
+          })
+          return NextResponse.json({
+            success: true,
+            reference,
+            status: 'PENDING',
+            message: 'Payout status is being confirmed. The reserved funds will remain unavailable until confirmation.',
+          }, { status: 202 })
+        }
         await refundFailedTransfer(wallet.id, reference, total)
         return NextResponse.json({ error: result.message || 'Payout could not be completed; wallet funds were restored.' }, { status: 502 })
       }
