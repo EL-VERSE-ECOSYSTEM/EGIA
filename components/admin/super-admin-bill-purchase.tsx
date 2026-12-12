@@ -330,13 +330,20 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
         setResult(responseBody)
         throw new Error(responseError(responseBody, 'The purchase could not be completed.'))
       }
-      if (!isSuperAdmin && typeof responseBody.authorizationUrl === 'string') {
+      if (typeof responseBody.authorizationUrl === 'string') {
         window.location.assign(responseBody.authorizationUrl)
         return
       }
       setResult(responseBody.data ?? responseBody)
       setWalletPin('')
-      toast.success('Bill purchase completed.')
+      const status = typeof responseBody.status === 'string' ? responseBody.status : ''
+      if (status === 'SUCCESS' || responseBody.success === true) {
+        toast.success('Bill purchase completed.')
+      } else if (['UNKNOWN', 'PROCESSING', 'FULFILLING', 'PENDING_PAYMENT', 'INITIALIZING_PAYMENT'].includes(status)) {
+        toast.info('The purchase is still being confirmed. Check purchase history before trying again.')
+      } else {
+        toast.error(`Bill purchase status: ${status || 'not confirmed'}. Check purchase history.`)
+      }
       await loadHistory()
       await loadProviderBalance()
     } catch (error) {
