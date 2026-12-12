@@ -17,13 +17,14 @@ export async function POST(request: Request) {
   try {
     const actor = await getWalletContext()
     if (actor.role !== 'SUPER_ADMIN') return NextResponse.json({ error: 'Super Admin access is required.' }, { status: 403 })
-    const params = new URLSearchParams({
-      verify: '',
-      provider_id: parsed.data.providerId,
-      meter_number: parsed.data.meterNumber,
-      meter_type: parsed.data.meterType.toLowerCase(),
+    const result = await directCouponRequest('/api/electricity?verify', {
+      method: 'POST',
+      body: {
+        provider_id: parsed.data.providerId,
+        meter_number: parsed.data.meterNumber,
+        type: parsed.data.meterType.toLowerCase(),
+      },
     })
-    const result = await directCouponRequest(`/api/electricity?${params}`)
     return NextResponse.json({ data: result.data }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     if (error instanceof Error && error.message === 'Unauthorized') {

@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { platformBillPurchase } from '@/lib/db/schema'
 import { decryptVtuPayload, encryptVtuResult } from '@/lib/vtu/payload-crypto'
-import { DirectCouponError, directCouponRequest, getProviderData } from '@/lib/vtu/directcoupon'
+import { DirectCouponError, directCouponRequest, getProviderData, getProviderReference } from '@/lib/vtu/directcoupon'
 import { paystackApiUrl } from '@/lib/payments/paystack-url'
 
 export async function completePaystackBillPurchase(reference: string, ownerId?: string) {
@@ -81,7 +81,7 @@ export async function completePaystackBillPurchase(reference: string, ownerId?: 
       method: 'POST',
       body: providerPayload,
     })
-    const providerReference = typeof result.ref === 'string' ? result.ref.slice(0, 128) : null
+    const providerReference = getProviderReference(result)
     const providerData = getProviderData(result)
     await db.update(platformBillPurchase).set({
       status: 'SUCCESS',

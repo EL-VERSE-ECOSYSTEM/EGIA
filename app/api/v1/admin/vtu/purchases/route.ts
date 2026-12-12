@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { platformBillPurchase, walletAccount, walletSecurity, walletTransaction } from '@/lib/db/schema'
 import { rateLimit } from '@/lib/rate-limit'
-import { DirectCouponError, directCouponRequest, getProviderData } from '@/lib/vtu/directcoupon'
+import { DirectCouponError, directCouponRequest, getProviderData, getProviderReference } from '@/lib/vtu/directcoupon'
 import { assertVtuEncryptionKeyConfigured, decryptVtuResult, encryptVtuPayload, encryptVtuResult } from '@/lib/vtu/payload-crypto'
 import { billPurchaseSchema, resolveBill } from '@/lib/vtu/products'
 import { notifyWalletPinLockout } from '@/lib/wallet/notifications'
@@ -158,7 +158,7 @@ export async function POST(request: Request) {
   if (paymentMethod === 'PROVIDER_BALANCE') {
     try {
       const result = await directCouponRequest(resolved.providerPath, { method: 'POST', body: resolved.providerBody })
-      const providerReference = typeof result.ref === 'string' ? result.ref.slice(0, 128) : null
+      const providerReference = getProviderReference(result)
       const providerData = getProviderData(result)
       await db.update(platformBillPurchase).set({
         status: 'SUCCESS',
@@ -328,7 +328,7 @@ async function payFromWallet(input: {
 
   try {
     const result = await directCouponRequest(input.providerPath, { method: 'POST', body: input.providerBody })
-    const providerReference = typeof result.ref === 'string' ? result.ref.slice(0, 128) : null
+    const providerReference = getProviderReference(result)
     const providerData = getProviderData(result)
     await db.transaction(async (tx) => {
       await tx.update(platformBillPurchase).set({

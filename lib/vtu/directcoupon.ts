@@ -115,6 +115,13 @@ export function getProviderData(result: DirectCouponResult): Record<string, unkn
   return result.data ? [result.data] : []
 }
 
+/** Provider purchase references are returned inside `data.ref` by DirectCoupon. */
+export function getProviderReference(result: DirectCouponResult): string | null {
+  if (typeof result.ref === 'string') return result.ref.slice(0, 128)
+  const data = getProviderData(result)[0]
+  return typeof data?.ref === 'string' ? data.ref.slice(0, 128) : null
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
