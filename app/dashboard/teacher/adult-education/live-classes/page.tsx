@@ -7,12 +7,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
-import { Loader2, Video, Plus, Link as LinkIcon, Radio } from 'lucide-react'
+import { Loader2, Video, Plus, Radio } from 'lucide-react'
 import { createAdultClass, getAdultClasses, getCurrentUserRole } from '@/app/actions/adult-education'
 import { setLiveSessionStatus } from '@/app/actions/live-sessions'
 import { toast } from 'sonner'
 import { useRealtimeSubscription } from '@/hooks/useRealtimeSubscription'
 import { LiveSessionChat } from '@/components/live-sessions/LiveSessionChat'
+import { LiveStreamPlayer } from '@/components/live-sessions/LiveStreamPlayer'
 
 export default function TeacherManageLiveClassesPage() {
   const [loading, setLoading] = useState(true)
@@ -23,7 +24,6 @@ export default function TeacherManageLiveClassesPage() {
   // Form states
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [url, setUrl] = useState('')
   const [classType, setClassType] = useState<'LIVE' | 'WEEKEND_LIVE'>('LIVE')
   const [scheduledAt, setScheduledAt] = useState('')
 
@@ -47,7 +47,7 @@ export default function TeacherManageLiveClassesPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!title || !url) return toast.error('Title and Meeting URL are required.')
+    if (!title) return toast.error('Enter a class title.')
 
     setSubmitting(true)
     try {
@@ -55,13 +55,11 @@ export default function TeacherManageLiveClassesPage() {
         title,
         description,
         type: classType,
-        url,
         scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
       })
       toast.success('Adult Education Live Class scheduled successfully!')
       setTitle('')
       setDescription('')
-      setUrl('')
       setScheduledAt('')
       await loadData()
     } catch (err: any) {
@@ -76,7 +74,7 @@ export default function TeacherManageLiveClassesPage() {
       <div className="p-8 max-w-7xl mx-auto space-y-10 min-h-screen">
         <div>
           <h1 className="text-4xl font-black text-slate-900 tracking-tight mb-2">Manage Live Classes</h1>
-          <p className="text-slate-500 font-medium text-lg">Schedule and publish live interactive online learning meeting links for adult students.</p>
+          <p className="text-slate-500 font-medium text-lg">Schedule a class, then go live from your camera when it is time to teach.</p>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
@@ -86,7 +84,7 @@ export default function TeacherManageLiveClassesPage() {
               <CardTitle className="text-lg font-black flex items-center gap-2">
                 <Video className="w-5 h-5 text-amber-500" /> Schedule Live Class
               </CardTitle>
-              <CardDescription className="text-slate-400">Schedule real-time video tutoring</CardDescription>
+              <CardDescription className="text-slate-400">Your camera streams directly to enrolled learners.</CardDescription>
             </CardHeader>
             <CardContent className="p-8">
               <form onSubmit={handleSubmit} className="space-y-4">
@@ -123,24 +121,13 @@ export default function TeacherManageLiveClassesPage() {
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <Label className="text-[10px] font-black uppercase text-slate-400 tracking-widest ml-1">Meeting Link (Zoom/Google Meet/Teams)</Label>
-                  <Input
-                    placeholder="e.g. https://meet.google.com/..."
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    required
-                    className="h-11 rounded-xl border-slate-200"
-                  />
-                </div>
-
                 <Button
                   type="submit"
                   disabled={submitting}
                   className="w-full bg-slate-900 hover:bg-slate-800 text-white h-12 rounded-xl font-black text-xs flex items-center justify-center gap-2 mt-4"
                 >
                   {submitting ? <Loader2 className="animate-spin w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                  PUBLISH LIVE MEETING
+                  SCHEDULE CLASS
                 </Button>
               </form>
             </CardContent>
@@ -173,18 +160,6 @@ export default function TeacherManageLiveClassesPage() {
                           <p className="text-slate-500 text-xs font-semibold leading-relaxed">{cls.description}</p>
                         </div>
 
-                        {cls.url && (
-                          <a
-                            href={cls.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-full sm:w-auto"
-                          >
-                            <Button className="w-full sm:w-auto h-11 px-5 bg-red-600 hover:bg-red-700 text-white font-black rounded-xl text-xs flex items-center gap-1.5 shadow-md shadow-red-100">
-                              <LinkIcon className="w-3.5 h-3.5" /> JOIN ROOM
-                            </Button>
-                          </a>
-                        )}
                         <button type="button" onClick={async () => {
                           try { await setLiveSessionStatus(cls.id, cls.streamStatus === 'LIVE' ? 'ENDED' : 'LIVE'); toast.success(cls.streamStatus === 'LIVE' ? 'Stream ended.' : 'You are live.'); await loadData() }
                           catch (error) { toast.error(error instanceof Error ? error.message : 'Could not update stream status.') }
@@ -194,7 +169,7 @@ export default function TeacherManageLiveClassesPage() {
                       </div>
                     </Card>
 
-                    {cls.streamStatus === 'LIVE' && <LiveSessionChat sessionId={cls.id} />}
+                    {cls.streamStatus === 'LIVE' && <div className="grid items-start gap-4 xl:grid-cols-[minmax(18rem,27rem)_minmax(18rem,1fr)]"><LiveStreamPlayer sessionId={cls.id} title={cls.title} isLive host /><LiveSessionChat sessionId={cls.id} /></div>}
                   </div>
                 ))}
               </div>

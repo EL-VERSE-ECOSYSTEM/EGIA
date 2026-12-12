@@ -404,7 +404,7 @@ export async function createAdultClass(data: {
     if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Use a secure HTTPS URL without embedded credentials.')
     classUrl = url.toString()
   }
-  if (['LIVE', 'WEEKEND_LIVE'].includes(data.type) && !classUrl) throw new Error('Add a live stream or meeting URL before publishing.')
+  // Live classes are broadcast from the in-app camera; they do not need an external URL.
 
   let teacherId: string | null = null
   const role = session.user.role.toUpperCase()

@@ -69,6 +69,12 @@ export async function getLiveSessionMessages(sessionId: string) {
   return messages.reverse()
 }
 
+/** Returns the authenticated participant identity only after the session access checks pass. */
+export async function getLiveStreamIdentity(sessionId: string) {
+  const { actor, role } = await getAccessibleSession(sessionId)
+  return { userId: actor.id, name: actor.name || 'Learner', role }
+}
+
 export async function postLiveSessionMessage(sessionId: string, rawContent: string) {
   const { actor, role } = await getAccessibleSession(sessionId)
   const content = typeof rawContent === 'string' ? rawContent.trim().slice(0, 500) : ''
