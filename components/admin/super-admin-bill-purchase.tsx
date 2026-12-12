@@ -41,7 +41,12 @@ async function readJsonResponse(response: Response): Promise<Record<string, unkn
 }
 
 function responseError(body: Record<string, unknown>, fallback: string) {
-  return typeof body.error === 'string' ? body.error : fallback
+  if (typeof body.error === 'string') return body.error
+  if (typeof body.message === 'string') return body.message
+  if (typeof body.desc === 'string') return body.desc
+  if (typeof body.detail === 'string') return body.detail
+  if (typeof body.code === 'string') return `${fallback} (provider code ${body.code})`
+  return fallback
 }
 
 const serviceNames: Record<Service, string> = {
@@ -328,7 +333,7 @@ export function SuperAdminBillPurchase({ role = 'super-admin' }: { role?: BillRo
       const responseBody = await readJsonResponse(response)
       if (!response.ok) {
         setResult(responseBody)
-        throw new Error(responseError(responseBody, 'The purchase could not be completed.'))
+        throw new Error(responseError(responseBody, `The purchase could not be completed (HTTP ${response.status}).`))
       }
       if (typeof responseBody.authorizationUrl === 'string') {
         window.location.assign(responseBody.authorizationUrl)

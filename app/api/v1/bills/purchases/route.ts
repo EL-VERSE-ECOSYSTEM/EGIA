@@ -140,6 +140,11 @@ export async function POST(request: Request) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Sign in before buying bills.' }, { status: 401 })
     }
+    if (isMissingPurchaseTable(error)) {
+      return NextResponse.json({
+        error: 'Utility purchases are not initialized in the database. Apply the platform bill purchases migration and retry.',
+      }, { status: 503 })
+    }
     if (error instanceof Error && error.message.includes('not configured')) {
       return NextResponse.json({ error: error.message }, { status: 503 })
     }
@@ -152,6 +157,13 @@ export async function POST(request: Request) {
     console.error('Role bill purchase could not be completed.', error)
     return NextResponse.json({ error: 'The selected bill could not be processed.' }, { status: 502 })
   }
+}
+
+function isMissingPurchaseTable(error: unknown) {
+  if (!error || typeof error !== 'object') return false
+  const value = error as { code?: unknown; message?: unknown }
+  return value.code === '42P01'
+    || (typeof value.message === 'string' && /relation ["']?platform_bill_purchase["']? does not exist/i.test(value.message))
 }
 
 async function initializePaystack(email: string, purchaseId: string, reference: string, amount: number, callbackUrl: string) {

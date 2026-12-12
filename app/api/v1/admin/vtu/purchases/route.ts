@@ -55,6 +55,20 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  try {
+    return await handlePurchase(request)
+  } catch (error) {
+    console.error('Super Admin VTU purchase request failed unexpectedly.', error)
+    if (isMissingPurchaseTable(error)) {
+      return NextResponse.json({
+        error: 'Utility purchases are not initialized in the database. Apply the platform bill purchases migration and retry.',
+      }, { status: 503 })
+    }
+    return NextResponse.json({ error: 'The purchase could not be started. Check the server configuration and retry.' }, { status: 500 })
+  }
+}
+
+async function handlePurchase(request: Request) {
   if (!hasSameOrigin(request)) return NextResponse.json({ error: 'Cross-origin requests are not allowed.' }, { status: 403 })
   const parsed = requestSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return NextResponse.json({ error: 'Enter valid details for the selected bill service and payment method.' }, { status: 400 })
@@ -89,6 +103,9 @@ export async function POST(request: Request) {
     assertVtuEncryptionKeyConfigured()
     resolved = await resolveBill(parsed.data.bill, idempotencyKey)
   } catch (error) {
+    if (error instanceof Error && error.message.includes('not configured')) {
+      return NextResponse.json({ error: error.message }, { status: 503 })
+    }
     if (error instanceof Error && error.message.startsWith('Choose a valid')) {
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
@@ -179,6 +196,13 @@ export async function POST(request: Request) {
     }
   }
   return NextResponse.json({ error: 'Choose a valid payment method.' }, { status: 400 })
+}
+
+function isMissingPurchaseTable(error: unknown) {
+  if (!error || typeof error !== 'object') return false
+  const value = error as { code?: unknown; message?: unknown }
+  return value.code === '42P01'
+    || (typeof value.message === 'string' && /relation ["']?platform_bill_purchase["']? does not exist/i.test(value.message))
 }
 
 async function initializePaystack(email: string, purchaseId: string, reference: string, amount: number, callbackUrl: string) {
