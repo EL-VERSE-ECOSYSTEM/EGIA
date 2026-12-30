@@ -31,20 +31,25 @@ export default async function StudentOverviewPage() {
     redirect('/dashboard-redirect')
   }
 
-  const data = await getStudentDashboardData(studentProfile.id, studentProfile.class)
+  const data = await getStudentDashboardData(
+    studentProfile.id,
+    studentProfile.class,
+    studentProfile.schoolId,
+    studentProfile.department,
+  )
 
   const dynamicStats = data.stats || {
     completedCBTs: 0,
     classRank: 'N/A',
     studyMaterials: 0,
     assignments: 0,
-    curriculumProgress: 65
+    curriculumProgress: 0
   }
   const curriculumProgress = Math.min(100, Math.max(0, Number(dynamicStats.curriculumProgress) || 0))
 
   const aiRecommendation = data.aiRecommendation || {
-    subject: 'Mathematics',
-    text: 'Review standard class study materials to boost your curriculum coverage.'
+    subject: '',
+    text: 'Complete an assessment to get a personalized study recommendation.'
   }
 
   const stats = [

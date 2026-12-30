@@ -1,9 +1,8 @@
 "use client";
 
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { toast } from "sonner";
-import { useRealtimeSubscription } from "@/hooks/useRealtimeSubscription";
+import { subscribeToTables, unsubscribeFromTable } from "@/lib/supabase/client";
 import type { RealtimeTable } from "@/types/database.types";
 
 const tablesByRole: Record<string, RealtimeTable[]> = {
@@ -53,24 +52,29 @@ const tablesByRole: Record<string, RealtimeTable[]> = {
   ],
 };
 
-function TableSync({ table, refresh }: { table: RealtimeTable; refresh: () => void }) {
-  useRealtimeSubscription(table, () => {
-    refresh();
-  });
-  return null;
-}
-
 /** Refreshes the server-rendered dashboard data after relevant Postgres events. */
 export function DashboardRealtimeSync({ role }: { role?: "admin" | "teacher" | "parent" | "student" | "super-admin" | "super_admin" | string }) {
   const router = useRouter();
   const timer = useRef<number | undefined>(undefined);
   const refresh = useCallback(() => {
     if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("el:dashboard-realtime-change"));
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => router.refresh(), 150);
     }
   }, [router]);
   const safeRole = (role || "admin").toLowerCase();
   const tables = tablesByRole[safeRole] || tablesByRole.admin;
-  return <>{tables.map((table) => <TableSync key={table} table={table} refresh={refresh} />)}</>;
+
+  useEffect(() => {
+    const channel = subscribeToTables(tables, () => refresh(), (table, status) => {
+      console.warn(`Realtime channel status for table ${table}: ${status}.`);
+    });
+    return () => {
+      window.clearTimeout(timer.current);
+      void unsubscribeFromTable(channel);
+    };
+  }, [refresh, tables]);
+
+  return null;
 }

@@ -48,6 +48,30 @@ export function subscribeToTable<T extends Record<string, unknown> = Record<stri
   return channel;
 }
 
+export function subscribeToTables(
+  tables: readonly RealtimeTable[],
+  callback: (table: RealtimeTable, event: RealtimeEvent<Record<string, unknown>>) => void,
+  statusCallback?: (table: RealtimeTable, status: string, error?: Error) => void,
+): RealtimeChannel {
+  const id = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+  const channel = createClient().channel(`dashboard:${id}`);
+
+  for (const table of new Set(tables)) {
+    channel.on(
+      "postgres_changes",
+      { event: "*", schema: "public", table },
+      (payload) => callback(table, payload),
+    );
+  }
+
+  channel.subscribe((status, error) => {
+    if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+      for (const table of tables) statusCallback?.(table, status, error);
+    }
+  });
+  return channel;
+}
+
 export function subscribeToTableTyped<T extends Record<string, unknown>>(
   table: RealtimeTable,
   options: TableSubscriptionOptions<T>,
