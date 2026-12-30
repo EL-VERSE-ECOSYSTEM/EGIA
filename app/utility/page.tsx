@@ -7,6 +7,7 @@ import type { Metadata } from 'next'
 export const metadata: Metadata = {
   title: 'Airtime, Data & Bill Payments',
   description: 'Buy airtime and data, pay electricity and cable bills, and access supported digital services through secure Paystack checkout.',
+  alternates: { canonical: '/utility' },
 }
 
 export const dynamic = 'force-dynamic'

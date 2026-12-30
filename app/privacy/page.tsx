@@ -6,6 +6,7 @@ import {  ShieldCheck, ArrowLeft, Lock } from 'lucide-react'
 export const metadata = {
   title: 'Privacy Policy | EL LEARNERS APP',
   description: 'Privacy Policy and Data Protection Policy for EL LEARNERS APP multi-tenant school management software and student portal.',
+  alternates: { canonical: '/privacy' },
 }
 
 export default function PrivacyPage() {

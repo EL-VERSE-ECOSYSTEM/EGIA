@@ -7,8 +7,9 @@ import { FloatingLearnAiWidget } from '@/components/learn-ai/FloatingLearnAiWidg
 import { CookieConsentBanner } from '@/components/CookieConsentBanner'
 import { SessionInactivityGuard } from '@/components/auth/SessionInactivityGuard'
 import { ConsentAwareAnalytics } from '@/components/ConsentAwareAnalytics'
+import { getSiteOrigin } from '@/lib/seo/site-url'
 
-const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_SITE_URL || 'https://el-goodnews-academy.com'
+const siteUrl = getSiteOrigin()
 
 export const viewport: Viewport = {
   width: 'device-width',
