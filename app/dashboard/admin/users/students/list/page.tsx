@@ -8,7 +8,6 @@ import { Badge } from '@/components/ui/badge'
 import { Plus, Search, MoreVertical, ChevronRight, BookOpen, ArrowUpDown, School, LayoutGrid } from 'lucide-react'
 import { getAllStudents } from '@/app/actions/admin'
 import Link from 'next/link'
-import { DashboardRealtimeSync } from '@/components/realtime/DashboardRealtimeSync'
 import { useRealtimeSubscription } from '@/hooks/useRealtimeSubscription'
 
 export default function StudentListPage() {
@@ -122,7 +121,6 @@ export default function StudentListPage() {
           </div>
         </div>
 
-        <DashboardRealtimeSync role="admin" />
         {/* Dynamic Filters Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="relative">

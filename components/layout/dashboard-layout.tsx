@@ -279,7 +279,7 @@ export default function DashboardLayout({
       >
         Skip to dashboard content
       </a>
-      {mounted && <DashboardRealtimeSync role={role} />}
+      {mounted && !pathname.startsWith('/dashboard/') && <DashboardRealtimeSync role={role} />}
       {mounted && activeRole === 'admin' && (
         <SchoolRenewalReminderWidget schoolId={schoolId || null} />
       )}

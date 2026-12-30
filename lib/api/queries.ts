@@ -18,7 +18,7 @@ import {
   libraryBooks,
   school
 } from '@/lib/db/schema'
-import { eq, and, or, sql, desc, inArray } from 'drizzle-orm'
+import { eq, and, or, sql, desc, inArray, isNull } from 'drizzle-orm'
 import { auth } from '@/lib/auth'
 
 export async function getCurrentAdminSchool() {
@@ -206,11 +206,18 @@ export async function getTeacherDashboardData(teacherId: string) {
   }
 
   try {
-    const classNames = classes.map(c => c.name)
-    const studentCountResult = classNames.length > 0
+    const assignedClassScopes = classes.flatMap((assignedClass) =>
+      assignedClass.schoolId
+        ? [and(
+            eq(student.schoolId, assignedClass.schoolId),
+            eq(student.class, assignedClass.name),
+          )]
+        : [],
+    )
+    const studentCountResult = assignedClassScopes.length > 0
       ? await db.select({ count: sql<number>`count(*)` })
           .from(student)
-          .where(inArray(student.class, classNames))
+          .where(or(...assignedClassScopes))
       : [{ count: 0 }]
     totalStudents = Number(studentCountResult[0]?.count || 0)
   } catch (err) {
@@ -221,6 +228,7 @@ export async function getTeacherDashboardData(teacherId: string) {
     upcomingAssessments = await db.select()
       .from(assessment)
       .where(and(eq(assessment.createdBy, teacherId), or(eq(assessment.status, 'published'), eq(assessment.status, 'approved'))))
+      .orderBy(desc(assessment.createdAt))
       .limit(5)
   } catch (err) {
     console.warn('getTeacherDashboardData: Failed to get upcoming assessments:', err)
@@ -233,7 +241,30 @@ export async function getTeacherDashboardData(teacherId: string) {
   }
 }
 
-export async function getStudentDashboardData(studentId: string, className: string) {
+export async function getStudentDashboardData(
+  studentId: string,
+  className: string,
+  schoolId: string | null,
+  department: string | null = null,
+) {
+  const schoolClasses = schoolId
+    ? await db.select({ id: class_.id })
+        .from(class_)
+        .where(and(eq(class_.schoolId, schoolId), eq(class_.name, className)))
+    : []
+  const studentAssessmentScope = schoolId
+    ? and(
+        eq(assessment.schoolId, schoolId),
+        or(eq(assessment.status, 'published'), eq(assessment.status, 'approved')),
+        schoolClasses.length > 0
+          ? or(isNull(assessment.targetClassId), inArray(assessment.targetClassId, schoolClasses.map((row) => row.id)))
+          : isNull(assessment.targetClassId),
+        department
+          ? or(isNull(assessment.targetDepartment), eq(assessment.targetDepartment, department))
+          : sql`true`,
+      )
+    : sql`false`
+
   let upcomingAssessments: Array<{
     assessment: typeof assessment.$inferSelect
     subject: typeof subject.$inferSelect
@@ -242,7 +273,8 @@ export async function getStudentDashboardData(studentId: string, className: stri
     upcomingAssessments = await db.select()
       .from(assessment)
       .innerJoin(subject, eq(assessment.subjectId, subject.id))
-      .where(or(eq(assessment.status, 'published'), eq(assessment.status, 'approved')))
+      .where(studentAssessmentScope)
+      .orderBy(desc(assessment.createdAt))
       .limit(5)
   } catch (err) {
     console.warn('Could not fetch upcoming assessments:', err)
@@ -250,7 +282,7 @@ export async function getStudentDashboardData(studentId: string, className: stri
 
   const mappedUpcoming = upcomingAssessments.map(a => ({ ...a.assessment, subject: a.subject?.name || 'Unknown' }))
 
-  if (!studentId) {
+  if (!studentId || !schoolId) {
     return {
       upcomingAssessments: mappedUpcoming,
       recentPayments: [],
@@ -259,13 +291,13 @@ export async function getStudentDashboardData(studentId: string, className: stri
         classRank: 'N/A',
         studyMaterials: 0,
         assignments: 0,
-        curriculumProgress: 10
+        curriculumProgress: 0
       },
       aiRecommendation: {
-        subject: 'Mathematics',
-        topic: 'algebraic foundations',
-        projectedImprovement: 15,
-        text: 'Focus on core algebraic formulas and equations to improve your projected term grade by 15%.'
+        subject: '',
+        topic: '',
+        projectedImprovement: 0,
+        text: 'Complete an assessment to get a personalized study recommendation.'
       }
     }
   }
@@ -292,7 +324,7 @@ export async function getStudentDashboardData(studentId: string, className: stri
     })
     .from(student)
     .leftJoin(assessmentResult, eq(student.id, assessmentResult.studentId))
-    .where(eq(student.class, className))
+    .where(and(eq(student.schoolId, schoolId), eq(student.class, className)))
     .groupBy(student.id)
     .orderBy(desc(sql`coalesce(avg(${assessmentResult.score}), 0)`))
 
@@ -320,6 +352,10 @@ export async function getStudentDashboardData(studentId: string, className: stri
       count: sql<number>`count(*)`
     })
     .from(libraryBooks)
+    .where(and(
+      or(isNull(libraryBooks.classLevel), eq(libraryBooks.classLevel, className)),
+      isNull(libraryBooks.deletedAt),
+    ))
 
     studyMaterialsCount = Number(videosCountResult[0]?.count || 0) + Number(booksCountResult[0]?.count || 0)
   } catch (err) {
@@ -329,23 +365,16 @@ export async function getStudentDashboardData(studentId: string, className: stri
   // 4. Assignments Count
   let assignmentsCount = 0
   try {
-    const completedAssessmentIds = await db.select({
-      id: assessmentResult.assessmentId
+    const [pendingAssessments] = await db.select({
+      count: sql<number>`count(distinct ${assessment.id})`,
     })
-    .from(assessmentResult)
-    .where(eq(assessmentResult.studentId, studentId))
-
-    const compIds = completedAssessmentIds.map(r => r.id)
-
-    const allAssessments = await db.select()
       .from(assessment)
-      .where(or(eq(assessment.status, 'published'), eq(assessment.status, 'approved')))
-
-    const pendingAssessments = compIds.length > 0
-      ? allAssessments.filter(a => !compIds.includes(a.id))
-      : allAssessments
-
-    assignmentsCount = pendingAssessments.length
+      .leftJoin(assessmentResult, and(
+        eq(assessmentResult.assessmentId, assessment.id),
+        eq(assessmentResult.studentId, studentId),
+      ))
+      .where(and(studentAssessmentScope, isNull(assessmentResult.id)))
+    assignmentsCount = Number(pendingAssessments?.count || 0)
   } catch (err) {
     console.warn('Could not calculate assignments count:', err)
   }
@@ -357,26 +386,26 @@ export async function getStudentDashboardData(studentId: string, className: stri
       count: sql<number>`count(*)`
     })
     .from(assessment)
-    .where(or(eq(assessment.status, 'published'), eq(assessment.status, 'approved')))
+    .where(studentAssessmentScope)
 
     const totalCount = Number(totalAssessmentsResult[0]?.count || 0)
 
     if (totalCount > 0) {
       curriculumProgress = Math.round((completedCBTsCount / totalCount) * 100)
     } else {
-      curriculumProgress = 65 // Dynamic fallback/starting state
+      curriculumProgress = 0
     }
-    curriculumProgress = Math.max(10, Math.min(100, curriculumProgress))
+    curriculumProgress = Math.max(0, Math.min(100, curriculumProgress))
   } catch {
-    curriculumProgress = 65
+    curriculumProgress = 0
   }
 
   // 6. AI Recommendation
   let aiRecommendation = {
-    subject: 'Mathematics',
-    topic: 'algebraic foundations',
-    projectedImprovement: 15,
-    text: 'Focus on core algebraic formulas and equations to improve your projected term grade by 15%.'
+    subject: '',
+    topic: '',
+    projectedImprovement: 0,
+    text: 'Complete an assessment to get a personalized study recommendation.'
   }
   try {
     const subjectScores = await db.select({

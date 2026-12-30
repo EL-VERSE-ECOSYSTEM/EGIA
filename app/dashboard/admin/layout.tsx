@@ -6,21 +6,23 @@ import { SchoolPaymentLockModal } from '@/components/admin/SchoolPaymentLockModa
 import { SchoolRenewalLock } from '@/components/admin/SchoolRenewalLock'
 import { SchoolAccessLocked } from '@/components/auth/SchoolAccessLocked'
 import { SchoolDeletionRealtimeGate } from '@/components/realtime/SchoolDeletionRealtimeGate'
+import { DashboardRealtimeSync } from '@/components/realtime/DashboardRealtimeSync'
 
 export default async function AdminDashboardLayout({ children }: { children: ReactNode }) {
   const user = await requireDashboardRole(['ADMIN', 'SCHOOL_ADMIN', 'SUPER_ADMIN'])
+  const realtime = <DashboardRealtimeSync role="admin" />
   if (user.role !== 'SUPER_ADMIN') {
     const subscription = await getSchoolSubscriptionState(user.id)
     const gate = subscription ? <SchoolDeletionRealtimeGate schoolId={subscription.schoolId} /> : null
-    if (subscription?.lockedForDeletion) return <>{gate}<SchoolAccessLocked schoolName={subscription.schoolName} adminEmail={subscription.adminEmail} message="A school account deletion request is awaiting Super Admin review. Portal access will return only if the request is withdrawn." /></>
+    if (subscription?.lockedForDeletion) return <>{realtime}{gate}<SchoolAccessLocked schoolName={subscription.schoolName} adminEmail={subscription.adminEmail} message="A school account deletion request is awaiting Super Admin review. Portal access will return only if the request is withdrawn." /></>
     if (subscription?.lockedForRenewal) {
       const canPay = user.role === 'ADMIN' || canSchoolAdminAccess(user.adminLevel, 'update', 'school_settings')
-      return <>{gate}<SchoolRenewalLock schoolId={subscription.schoolId} schoolName={subscription.schoolName} adminEmail={subscription.adminEmail} dueAt={subscription.dueAt.toISOString()} canPay={canPay} /></>
+      return <>{realtime}{gate}<SchoolRenewalLock schoolId={subscription.schoolId} schoolName={subscription.schoolName} adminEmail={subscription.adminEmail} dueAt={subscription.dueAt.toISOString()} canPay={canPay} /></>
     }
     if (subscription && subscription.paymentStatus !== 'PAID') {
-      return <>{gate}<SchoolPaymentLockModal schoolName={subscription.schoolName} adminEmail={subscription.adminEmail} schoolId={subscription.schoolId} paymentStatus={subscription.paymentStatus} paymentReference={null} />{children}</>
+      return <>{realtime}{gate}<SchoolPaymentLockModal schoolName={subscription.schoolName} adminEmail={subscription.adminEmail} schoolId={subscription.schoolId} paymentStatus={subscription.paymentStatus} paymentReference={null} />{children}</>
     }
-    return <>{gate}{children}</>
+    return <>{realtime}{gate}{children}</>
   }
-  return children
+  return <>{realtime}{children}</>
 }

@@ -186,52 +186,66 @@ export async function getSuperAdminOverviewStats() {
   try {
     await checkSuperAdminPermission()
 
-    const { getCachedData } = await import('@/lib/cache')
-    return await getCachedData('super-admin:overview-stats', async () => {
-      const { transactionLedger, teacherWallet } = await import('@/lib/db/schema')
+    const { transactionLedger } = await import('@/lib/db/schema')
+    const [
+      schoolsList,
+      schoolCounts,
+      totalUsers,
+      totalStudents,
+      totalTeachers,
+      totalParents,
+      totalCBTS,
+      transactions,
+    ] = await Promise.all([
+      db.select({
+        id: school.id,
+        name: school.name,
+        code: school.code,
+        location: school.location,
+        adminName: school.adminName,
+        adminEmail: school.adminEmail,
+        allowParents: school.allowParents,
+        paymentStatus: school.paymentStatus,
+        logoUrl: school.logoUrl,
+        createdAt: school.createdAt,
+      }).from(school).orderBy(desc(school.createdAt)),
+      db.select({
+        total: sql<number>`count(*)`,
+        paid: sql<number>`count(*) filter (where ${school.paymentStatus} = 'PAID')`,
+      }).from(school),
+      db.select({ count: sql<number>`count(*)` }).from(user),
+      db.select({ count: sql<number>`count(*)` }).from(student),
+      db.select({ count: sql<number>`count(*)` }).from(teacher),
+      db.select({ count: sql<number>`count(*)` }).from(parent),
+      db.select({ count: sql<number>`count(*)` }).from(assessment),
+      db.select().from(transactionLedger).orderBy(desc(transactionLedger.createdAt)).limit(100),
+    ])
 
-      const schoolsList = await db.select().from(school).orderBy(desc(school.createdAt))
-      const totalUsers = await db.select({ count: sql<number>`count(*)` }).from(user)
-      const totalStudents = await db.select({ count: sql<number>`count(*)` }).from(student)
-      const totalTeachers = await db.select({ count: sql<number>`count(*)` }).from(teacher)
-      const totalParents = await db.select({ count: sql<number>`count(*)` }).from(parent)
-      const totalCBTS = await db.select({ count: sql<number>`count(*)` }).from(assessment)
+    const schoolCount = Number(schoolCounts[0]?.total || 0)
+    const paidSchoolsCount = Number(schoolCounts[0]?.paid || 0)
+    const { getQueueStats } = await import('@/lib/queue')
+    const { getSystemMetricsSummary } = await import('@/lib/search-analytics')
+    const { getOnlineUsersCount } = await import('@/lib/realtime-bus')
 
-      const transactions = await db.select().from(transactionLedger).orderBy(desc(transactionLedger.createdAt)).limit(100)
-      const teacherWallets = await db.select().from(teacherWallet)
-
-      const paidSchools = schoolsList.filter(s => s.paymentStatus === 'PAID')
-      const totalSubscriptionRevenue = paidSchools.length * 30000
-
-      const { getQueueStats } = await import('@/lib/queue')
-      const { getSystemMetricsSummary } = await import('@/lib/search-analytics')
-      const { getOnlineUsersCount } = await import('@/lib/realtime-bus')
-
-      const queueStats = getQueueStats()
-      const systemMetrics = getSystemMetricsSummary()
-      const onlineUsersCount = getOnlineUsersCount()
-
-      return {
-        success: true,
-        stats: {
-          totalSchools: schoolsList.length,
-          paidSchoolsCount: paidSchools.length,
-          pendingSchoolsCount: schoolsList.length - paidSchools.length,
-          totalSubscriptionRevenue,
-          totalUsersCount: Number(totalUsers[0]?.count || 0),
-          studentsCount: Number(totalStudents[0]?.count || 0),
-          teachersCount: Number(totalTeachers[0]?.count || 0),
-          parentsCount: Number(totalParents[0]?.count || 0),
-          cbtCount: Number(totalCBTS[0]?.count || 0),
-          onlineUsersCount,
-          queueStats,
-          systemMetrics,
-        },
-        schools: schoolsList,
-        transactions,
-        teacherWallets,
-      }
-    }, 1, ['super_admin:overview'])
+    return {
+      success: true,
+      stats: {
+        totalSchools: schoolCount,
+        paidSchoolsCount,
+        pendingSchoolsCount: schoolCount - paidSchoolsCount,
+        totalSubscriptionRevenue: paidSchoolsCount * 30000,
+        totalUsersCount: Number(totalUsers[0]?.count || 0),
+        studentsCount: Number(totalStudents[0]?.count || 0),
+        teachersCount: Number(totalTeachers[0]?.count || 0),
+        parentsCount: Number(totalParents[0]?.count || 0),
+        cbtCount: Number(totalCBTS[0]?.count || 0),
+        onlineUsersCount: getOnlineUsersCount(),
+        queueStats: getQueueStats(),
+        systemMetrics: getSystemMetricsSummary(),
+      },
+      schools: schoolsList,
+      transactions,
+    }
   } catch (error: unknown) {
     return sanitizeServerError('getSuperAdminOverviewStats', error, 'Unable to retrieve system statistics.')
   }
