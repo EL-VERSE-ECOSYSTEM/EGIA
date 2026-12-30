@@ -25,12 +25,19 @@ import {
   Laptop,
   Users
 } from 'lucide-react'
+import type { Metadata } from 'next'
 import {
   Accordion,
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion"
+
+export const metadata: Metadata = {
+  title: 'School Management, CBT & Learning Platform in Nigeria',
+  description: 'Manage school operations, assessments, attendance, fees, results, and parent communication in one platform built for Nigerian primary and secondary schools.',
+  alternates: { canonical: '/' },
+}
 
 export const dynamic = 'force-dynamic'
 

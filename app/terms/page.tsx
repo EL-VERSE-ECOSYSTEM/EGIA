@@ -6,6 +6,7 @@ import {  ShieldCheck, ArrowLeft, FileText } from 'lucide-react'
 export const metadata = {
   title: 'Terms & Conditions | EL LEARNERS APP',
   description: 'Terms of Service and Platform Terms & Conditions for EL LEARNERS APP multi-tenant school management software and CBT portal.',
+  alternates: { canonical: '/terms' },
 }
 
 export default function TermsPage() {

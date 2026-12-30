@@ -4,6 +4,7 @@ import { ArrowLeft, ShieldCheck, CreditCard, RefreshCw, HelpCircle } from 'lucid
 export const metadata = {
   title: 'Refund & Cancellation Policy | EL LEARNERS',
   description: 'Official Refund, Fee Reconciliation and Cancellation Policy for EL LEARNERS platform services and payment processing.',
+  alternates: { canonical: '/refund-policy' },
 }
 
 export default function RefundPolicyPage() {

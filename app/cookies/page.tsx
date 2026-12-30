@@ -4,6 +4,7 @@ import { ArrowLeft, Cookie, Shield, CheckCircle2 } from 'lucide-react'
 export const metadata = {
   title: 'Cookie Policy | EL LEARNERS',
   description: 'Official Cookie Usage and Data Preference Policy for EL LEARNERS platform services.',
+  alternates: { canonical: '/cookies' },
 }
 
 export default function CookiePolicyPage() {

@@ -1,5 +1,12 @@
 import Link from 'next/link'
 import { ArrowLeft, GraduationCap } from 'lucide-react'
+import type { Metadata } from 'next'
+
+export const metadata: Metadata = {
+  title: 'School and Student Registration Pricing',
+  description: 'Review EL LEARNERS school and learner registration pricing in Nigerian naira, including what each registration covers.',
+  alternates: { canonical: '/pricing' },
+}
 
 export default function PricingPage() {
   return (
