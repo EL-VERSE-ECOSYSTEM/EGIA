@@ -25,3 +25,11 @@ Users can log into the platform using any of the following credentials:
 - When a student is below the fee threshold, the student CBT page shows the amount/progress and the linked parent portal displays a reminder. A push/in-app reminder is sent to the student and linked parent at most once per 24 hours when either portal checks clearance.
 
 The inactivity timer is a browser-session control; API/server authorization and Supabase token/session expiry remain necessary and must not rely on the client timer as an authorization boundary.
+
+## OTP and password recovery
+
+- OTPs are six digits, expire after 10 minutes, and are stored as HMAC hashes in PostgreSQL. Verification consumes the code atomically and allows at most five incorrect code attempts.
+- OTP sends and password-recovery requests are limited per email (three per 15 minutes, with a 60-second resend cooldown) and per trusted client IP (10 per hour). Verification attempts are also limited by email and trusted IP.
+- Rate-limit buckets are shared across app instances and stored as HMACs. Apply `supabase/migrations/202612300001_auth_rate_limits.sql` before deploying this version.
+- `OTP_SECRET` must be configured and kept stable. Email delivery requires the configured Gmail/SMTP credentials. For IP limits outside Vercel, set `TRUSTED_CLIENT_IP_HEADER` to a trusted edge header (`cf-connecting-ip` or `x-vercel-forwarded-for`); caller-controlled forwarding headers are intentionally ignored.
+- Password recovery keeps account-existence responses generic. A user should only proceed with a reset code delivered to the account email.

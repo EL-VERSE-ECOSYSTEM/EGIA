@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { rateLimit } from "@/lib/rate-limit";
-import { generateOtp, storeOtp } from "@/lib/otp";
+import { consumeAuthRateLimit } from "@/lib/auth/persistent-rate-limit";
+import { deleteOtp, generateOtp, storeOtp } from "@/lib/otp";
 import { sendOtpEmail } from "@/lib/mailer";
-import { cache } from "@/lib/cache";
 import { getTrustedClientIp } from "@/lib/auth/trusted-client-ip";
 import { safeErrorMessage } from '@/lib/user-facing-error'
 
@@ -15,33 +14,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid email" }, { status: 400 });
   }
 
-  const email = parsed.data.email.toLowerCase();
+  const email = parsed.data.email.trim().toLowerCase();
   const ip = getTrustedClientIp(req.headers);
 
-  // Cooldown: 60s between requests per email
-  const cooldown = cache.ttl(`otp:cooldown:${email}`);
-  if (cooldown > 0) {
+  const limits = await Promise.all([
+    consumeAuthRateLimit("otp-send:email", email, 3, 15 * 60),
+    consumeAuthRateLimit("otp-send:cooldown", email, 1, 60),
+    ...(ip ? [consumeAuthRateLimit("otp-send:ip", ip, 10, 60 * 60)] : []),
+  ]);
+  const blockedLimits = limits.filter((limit) => !limit.allowed);
+  if (blockedLimits.length > 0) {
+    const retryAfter = Math.max(...blockedLimits.map((limit) => limit.retryAfter));
     return NextResponse.json(
-      { error: `Please wait ${cooldown}s before requesting another code.` },
-      { status: 429, headers: { "Retry-After": String(cooldown) } }
-    );
-  }
-
-  // Per-email: 3 sends / 15 min
-  const emailLimit = rateLimit(`otp:email:${email}`, 3, 15 * 60);
-  if (!emailLimit.allowed) {
-    return NextResponse.json(
-      { error: "Too many codes requested. Try again later." },
-      { status: 429, headers: { "Retry-After": String(emailLimit.retryAfter) } }
-    );
-  }
-
-  // Per-IP: 10 sends / hour
-  const ipLimit = ip ? rateLimit(`otp:ip:${ip}`, 10, 60 * 60) : null;
-  if (ipLimit && !ipLimit.allowed) {
-    return NextResponse.json(
-      { error: "Too many requests from this network." },
-      { status: 429, headers: { "Retry-After": String(ipLimit.retryAfter) } }
+      { error: "Too many verification code requests. Please try again later." },
+      { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
   }
 
@@ -55,8 +41,11 @@ export async function POST(req: NextRequest) {
     try {
       await sendOtpEmail(email, otp);
       sentSuccess = true;
-    } catch (emailErr: any) {
-      console.warn("[otp/send] Primary SMTP email delivery failed:", emailErr?.message || emailErr);
+    } catch (emailErr: unknown) {
+      console.warn(
+        "[otp/send] Primary SMTP email delivery failed:",
+        emailErr instanceof Error ? emailErr.message : emailErr
+      );
 
       // 2. Secondary Fallback Delivery Channel: FCM Push Notification
       try {
@@ -83,25 +72,28 @@ export async function POST(req: NextRequest) {
             deliveryChannel = "push";
           }
         }
-      } catch (fcmErr: any) {
-        console.warn("[otp/send] Fallback FCM push delivery failed:", fcmErr?.message || fcmErr);
+      } catch (fcmErr: unknown) {
+        console.warn(
+          "[otp/send] Fallback FCM push delivery failed:",
+          fcmErr instanceof Error ? fcmErr.message : fcmErr
+        );
       }
     }
 
     if (!sentSuccess) {
+      await deleteOtp(email);
       return NextResponse.json(
         { error: "Unable to deliver verification code. Delivery services are temporarily unavailable." },
         { status: 502 }
       );
     }
 
-    cache.set(`otp:cooldown:${email}`, true, 60);
     return NextResponse.json({
       success: true,
       message: deliveryChannel === "email" ? "Verification code sent to your email" : "Verification code sent to your active device",
       channel: deliveryChannel
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("[otp/send]", err);
     return NextResponse.json(
       { error: safeErrorMessage(err, "Could not send the verification code. Please try again.") },

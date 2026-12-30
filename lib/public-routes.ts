@@ -5,6 +5,7 @@ export const PUBLIC_ROUTES = [
   '/school-registration',
   '/auth/signin',
   '/auth/signup',
+  '/auth/forgot-password',
   '/auth/verify-email',
   '/auth/callback',
   '/auth/role-select',

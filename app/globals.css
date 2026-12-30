@@ -433,9 +433,34 @@
 /* Dashboard surfaces use a restrained clay finish: rounded, softly raised,
    with a cool highlight that stays readable in both themes. */
 .dashboard-main {
+  background-color: var(--background);
   background-image:
     radial-gradient(52rem 34rem at 4% 0%, rgb(109 139 233 / 8%), transparent 72%),
     radial-gradient(46rem 32rem at 98% 12%, rgb(205 86 233 / 6%), transparent 72%);
+}
+
+.dashboard-shell {
+  --dashboard-accent: #4f46e5;
+}
+
+.dashboard-shell[data-dashboard-role="admin"] {
+  --dashboard-accent: #4f46e5;
+}
+
+.dashboard-shell[data-dashboard-role="teacher"] {
+  --dashboard-accent: #7c3aed;
+}
+
+.dashboard-shell[data-dashboard-role="parent"] {
+  --dashboard-accent: #0284c7;
+}
+
+.dashboard-shell[data-dashboard-role="student"] {
+  --dashboard-accent: #ea580c;
+}
+
+.dashboard-shell[data-dashboard-role="super-admin"] {
+  --dashboard-accent: #d97706;
 }
 
 .dashboard-main [data-slot="card"]:is([class~="bg-white"], [class~="bg-card"]):not([class*="bg-gradient"]) {
@@ -449,7 +474,7 @@
 }
 
 .dashboard-header {
-  box-shadow: 0 8px 22px rgb(30 41 59 / 4%);
+  box-shadow: inset 0 2px var(--dashboard-accent), 0 8px 22px rgb(30 41 59 / 4%);
 }
 
 .dashboard-clay-popover {
@@ -482,6 +507,10 @@
 .dark .dashboard-header,
 .dark .dashboard-sidebar {
   box-shadow: 0 8px 22px rgb(0 0 0 / 20%);
+}
+
+.dark .dashboard-header {
+  box-shadow: inset 0 2px var(--dashboard-accent), 0 8px 22px rgb(0 0 0 / 20%);
 }
 
 .dark .dashboard-clay-popover {

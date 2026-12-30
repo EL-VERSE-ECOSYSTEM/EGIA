@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { rateLimit } from "@/lib/rate-limit";
+import { consumeAuthRateLimit } from "@/lib/auth/persistent-rate-limit";
 import { verifyOtp } from "@/lib/otp";
 import { getTrustedClientIp } from "@/lib/auth/trusted-client-ip";
 
@@ -18,20 +18,23 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const email = parsed.data.email.trim().toLowerCase();
   const ip = getTrustedClientIp(req.headers);
 
-  // Limit by identity even when the host does not provide a trusted client IP.
-  const emailLimit = rateLimit(`verify:email:${parsed.data.email.toLowerCase()}`, 10, 15 * 60);
-  const ipLimit = ip ? rateLimit(`verify:ip:${ip}`, 20, 15 * 60) : null;
-  if (!emailLimit.allowed || (ipLimit && !ipLimit.allowed)) {
-    const retryAfter = Math.max(emailLimit.retryAfter, ipLimit?.retryAfter || 0)
+  const limits = await Promise.all([
+    consumeAuthRateLimit("otp-verify:email", email, 10, 15 * 60),
+    ...(ip ? [consumeAuthRateLimit("otp-verify:ip", ip, 20, 15 * 60)] : []),
+  ]);
+  const blockedLimits = limits.filter((limit) => !limit.allowed);
+  if (blockedLimits.length > 0) {
+    const retryAfter = Math.max(...blockedLimits.map((limit) => limit.retryAfter));
     return NextResponse.json(
       { error: "Too many attempts." },
       { status: 429, headers: { "Retry-After": String(retryAfter) } }
     );
   }
 
-  const result = await verifyOtp(parsed.data.email, parsed.data.otp);
+  const result = await verifyOtp(email, parsed.data.otp);
   if (!result.ok) {
     return NextResponse.json({ error: result.reason }, { status: 400 });
   }

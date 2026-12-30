@@ -1,8 +1,7 @@
 import crypto from "crypto";
-import { cache } from "./cache";
 import { db } from "./db";
 import { otpRecords } from "./db/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
 
 const OTP_TTL = 10 * 60;      // 10 min
 const MAX_ATTEMPTS = 5;
@@ -26,48 +25,36 @@ export function hashOtp(email: string, otp: string, purpose = "GENERAL"): string
     .digest("hex");
 }
 
-type OtpRecord = { hash: string; attempts: number; expiresAt: number };
-
 export async function storeOtp(email: string, otp: string, purpose = "GENERAL") {
-  const normalizedEmail = email.toLowerCase();
+  const normalizedEmail = email.trim().toLowerCase();
   const hash = hashOtp(normalizedEmail, otp, purpose);
   const expiresAt = Date.now() + OTP_TTL * 1000;
 
-  // 1. In-memory fast layer
-  cache.set<OtpRecord>(
-    `otp:${purpose}:${normalizedEmail}`,
-    {
+  await db
+    .insert(otpRecords)
+    .values({
+      id: crypto.randomUUID(),
+      email: normalizedEmail,
+      purpose,
       hash,
       attempts: 0,
-      expiresAt,
-    },
-    OTP_TTL
-  );
-
-  // 2. Persistent PostgreSQL layer for multi-replica/serverless resilience
-  try {
-    await db
-      .insert(otpRecords)
-      .values({
-        id: crypto.randomUUID(),
-        email: normalizedEmail,
-        purpose,
+      expiresAt: new Date(expiresAt),
+      createdAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [otpRecords.email, otpRecords.purpose],
+      set: {
         hash,
         attempts: 0,
         expiresAt: new Date(expiresAt),
-        createdAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: [otpRecords.email, otpRecords.purpose],
-        set: {
-          hash,
-          attempts: 0,
-          expiresAt: new Date(expiresAt),
-        },
-      });
-  } catch (err) {
-    console.warn("[OTP] Database persistent write fallback to cache:", err);
-  }
+      },
+    });
+}
+
+export async function deleteOtp(email: string, purpose = "GENERAL") {
+  await db.delete(otpRecords).where(
+    and(eq(otpRecords.email, email.trim().toLowerCase()), eq(otpRecords.purpose, purpose))
+  );
 }
 
 export async function verifyOtp(
@@ -75,57 +62,30 @@ export async function verifyOtp(
   otp: string,
   purpose = "GENERAL"
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const normalizedEmail = email.toLowerCase();
-  const key = `otp:${purpose}:${normalizedEmail}`;
-  let rec = cache.get<OtpRecord>(key);
+  const normalizedEmail = email.trim().toLowerCase();
+  const [rec] = await db
+    .select({
+      hash: otpRecords.hash,
+      attempts: otpRecords.attempts,
+      expiresAt: otpRecords.expiresAt,
+    })
+    .from(otpRecords)
+    .where(and(eq(otpRecords.email, normalizedEmail), eq(otpRecords.purpose, purpose)))
+    .limit(1);
 
-  // If not found in cache (e.g. cross-instance), load from PostgreSQL
-  if (!rec) {
-    try {
-      const rows = await db
-        .select()
-        .from(otpRecords)
-        .where(
-          and(
-            eq(otpRecords.email, normalizedEmail),
-            eq(otpRecords.purpose, purpose),
-          )
-        )
-        .limit(1);
-
-      if (rows.length > 0) {
-        rec = {
-          hash: rows[0].hash,
-          attempts: rows[0].attempts,
-          expiresAt: new Date(rows[0].expiresAt).getTime(),
-        };
-      }
-    } catch (err) {
-      console.warn("[OTP] Database read fallback:", err);
-    }
-  }
-
-  if (!rec || Date.now() > rec.expiresAt) {
-    cache.delete(key);
-    try {
+  if (!rec || Date.now() > new Date(rec.expiresAt).getTime()) {
+    if (rec) {
       await db.delete(otpRecords).where(
-        and(eq(otpRecords.email, normalizedEmail), eq(otpRecords.purpose, purpose))
+        and(eq(otpRecords.email, normalizedEmail), eq(otpRecords.purpose, purpose), eq(otpRecords.hash, rec.hash))
       );
-    } catch (error) {
-      console.warn('[OTP] Expired code cleanup failed:', error)
     }
     return { ok: false, reason: "Code expired or not found" };
   }
 
   if (rec.attempts >= MAX_ATTEMPTS) {
-    cache.delete(key);
-    try {
-      await db.delete(otpRecords).where(
-        and(eq(otpRecords.email, normalizedEmail), eq(otpRecords.purpose, purpose))
-      );
-    } catch (error) {
-      console.warn('[OTP] Exhausted code cleanup failed:', error)
-    }
+    await db.delete(otpRecords).where(
+      and(eq(otpRecords.email, normalizedEmail), eq(otpRecords.purpose, purpose), eq(otpRecords.hash, rec.hash))
+    );
     return { ok: false, reason: "Too many attempts — request a new code" };
   }
 
@@ -135,33 +95,26 @@ export async function verifyOtp(
     crypto.timingSafeEqual(Buffer.from(rec.hash), Buffer.from(expected));
 
   if (!valid) {
-    rec.attempts++;
-    cache.set(key, rec, Math.ceil((rec.expiresAt - Date.now()) / 1000));
-    try {
-      await db
-        .update(otpRecords)
-        .set({ attempts: rec.attempts })
-        .where(
-          and(
-            eq(otpRecords.email, normalizedEmail),
-            eq(otpRecords.purpose, purpose),
-          )
-        );
-    } catch (error) {
-      console.warn('[OTP] Attempt counter update failed:', error)
-    }
+    await db
+      .update(otpRecords)
+      .set({ attempts: sql`${otpRecords.attempts} + 1` })
+      .where(and(
+        eq(otpRecords.email, normalizedEmail),
+        eq(otpRecords.purpose, purpose),
+        eq(otpRecords.hash, rec.hash),
+        lt(otpRecords.attempts, MAX_ATTEMPTS),
+        gt(otpRecords.expiresAt, new Date()),
+      ));
     return { ok: false, reason: "Invalid code" };
   }
 
-  // One-time use: clean up from both cache and DB
-  cache.delete(key);
-  try {
-    await db.delete(otpRecords).where(
-      and(eq(otpRecords.email, normalizedEmail), eq(otpRecords.purpose, purpose))
-    );
-  } catch (error) {
-    console.warn('[OTP] Verified code cleanup failed:', error)
-  }
+  const [deleted] = await db.delete(otpRecords).where(and(
+    eq(otpRecords.email, normalizedEmail),
+    eq(otpRecords.purpose, purpose),
+    eq(otpRecords.hash, rec.hash),
+    lt(otpRecords.attempts, MAX_ATTEMPTS),
+    gt(otpRecords.expiresAt, new Date()),
+  )).returning({ id: otpRecords.id });
 
-  return { ok: true };
+  return deleted ? { ok: true } : { ok: false, reason: "Code expired or not found" };
 }

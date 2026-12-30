@@ -1220,6 +1220,13 @@ export const otpRecords = pgTable('otp_records', {
   unique().on(t.email, t.purpose),
 ])
 
+export const authRateLimits = pgTable('auth_rate_limits', {
+  bucketKey: text('bucket_key').primaryKey(),
+  count: integer('count').notNull().default(0),
+  resetAt: timestamp('reset_at', { withTimezone: true }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const passwordResetGrants = pgTable('password_reset_grants', {
   id: text('id').primaryKey(),
   email: text('email').notNull(),

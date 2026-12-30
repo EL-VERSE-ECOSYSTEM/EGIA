@@ -10,9 +10,21 @@ import { createClient as createSupabaseAdminClient } from '@supabase/supabase-js
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
 import { sendPushNotification } from '@/lib/services/notifications'
 import { isSuperAdminEmail, isSuperAdminUser } from '@/lib/auth/super-admin'
+import { z } from 'zod'
 import { rateLimit } from '@/lib/rate-limit'
 import { getTrustedClientIp } from '@/lib/auth/trusted-client-ip'
 import { clearFailedLogins, getAccountLockout, lockoutMessage, recordFailedLogin } from '@/lib/auth/account-lockout'
+
+const signInSchema = z.object({
+  identifier: z.string().trim().min(1).max(254),
+  password: z.string().min(1).max(256),
+  loginMode: z.enum(['standard', 'superadmin']),
+})
+
+const identitySelectionSchema = z.object({
+  identityId: z.string().trim().min(1).max(200),
+  remember: z.boolean(),
+})
 
 function authAdminClient() {
   const secretKey = getSupabaseSecretKey()
@@ -33,15 +45,22 @@ async function getRequestIp() {
 }
 
 export async function signInAction(emailInput: string, passwordInput: string, loginMode: 'standard' | 'superadmin' = 'standard') {
+  const parsedInput = signInSchema.safeParse({
+    identifier: emailInput,
+    password: passwordInput,
+    loginMode,
+  })
+  if (!parsedInput.success) {
+    return { success: false, error: 'Invalid credentials or account not found.' }
+  }
+
   const cookieStore = await cookies()
   const supabase = createClient(cookieStore)
 
-  const inputIdentifier = String(emailInput ?? '').trim()
+  const inputIdentifier = parsedInput.data.identifier
   let resolvedEmail = inputIdentifier.toLowerCase()
-
-  if (!inputIdentifier || typeof passwordInput !== 'string' || !passwordInput || passwordInput.length > 256) {
-    return { success: false, error: 'Invalid credentials or account not found.' }
-  }
+  const password = parsedInput.data.password
+  loginMode = parsedInput.data.loginMode
 
   const ip = await getRequestIp()
   const loginLimit = rateLimit(`signin:${resolvedEmail || inputIdentifier.toLowerCase()}:${ip}`, 10, 5 * 60)
@@ -136,7 +155,7 @@ export async function signInAction(emailInput: string, passwordInput: string, lo
   // password here: a failed sign-in must only fail.
   const { data, error } = await supabase.auth.signInWithPassword({
     email: resolvedEmail,
-    password: passwordInput,
+    password,
   })
 
   if (error || !data?.user) {
@@ -299,6 +318,13 @@ export async function signInAction(emailInput: string, passwordInput: string, lo
 }
 
 export async function activateIdentityAction(identityId: string, remember: boolean = false) {
+  const parsedSelection = identitySelectionSchema.safeParse({ identityId, remember })
+  if (!parsedSelection.success) {
+    return { success: false, error: 'Invalid identity selection.' }
+  }
+
+  identityId = parsedSelection.data.identityId
+  remember = parsedSelection.data.remember
   const cookieStore = await cookies()
   const supabase = createClient(cookieStore)
 

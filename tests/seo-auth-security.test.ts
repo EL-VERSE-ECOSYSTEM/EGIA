@@ -25,6 +25,7 @@ test('SEO & User Protection Security Suite', async (t) => {
 
   await t.test('Public SEO route configuration verification', () => {
     assert.equal(isPublicRoute('/'), true)
+    assert.equal(isPublicRoute('/auth/forgot-password'), true)
     assert.equal(isPublicRoute('/llms.txt'), true)
     assert.equal(isPublicRoute('/llms-full.txt'), true)
     assert.equal(isPublicRoute('/og'), true)
