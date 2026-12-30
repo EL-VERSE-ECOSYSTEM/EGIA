@@ -3,8 +3,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { and, eq, gt, isNull } from 'drizzle-orm'
 import { createClient as createSupabaseAdminClient } from '@supabase/supabase-js'
+import { headers } from 'next/headers'
 import { z } from 'zod'
-import { rateLimit } from '@/lib/rate-limit'
+import { consumeAuthRateLimit } from '@/lib/auth/persistent-rate-limit'
+import { getTrustedClientIp } from '@/lib/auth/trusted-client-ip'
 import { db } from '@/lib/db'
 import { passwordResetGrants, user as userTable } from '@/lib/db/schema'
 import { generateOtp, storeOtp, verifyOtp } from '@/lib/otp'
@@ -12,9 +14,11 @@ import { sendOtpEmail, sendPasswordChangedEmail } from '@/lib/mailer'
 import { getSupabaseSecretKey, getSupabaseUrl } from '@/utils/supabase/config'
 
 const emailSchema = z.string().trim().email().max(254)
+const otpSchema = z.string().trim().regex(/^\d{6}$/)
 const passwordSchema = z.string()
   .min(12, 'Choose a password with at least 12 characters.')
   .max(128, 'Password must be 128 characters or fewer.')
+const resetTokenSchema = z.string().trim().regex(/^[A-Za-z0-9_-]{40,50}$/)
 
 function hashResetToken(token: string) {
   return createHash('sha256').update(token).digest('hex')
@@ -27,12 +31,19 @@ export async function requestPasswordResetOtpAction(emailInput: string) {
   }
 
   const email = parsedEmail.data.toLowerCase()
-  const limit = rateLimit(`password-reset:${email}`, 3, 15 * 60)
-  if (!limit.allowed) {
-    return { success: false as const, error: 'Too many requests. Please try again later.' }
-  }
 
   try {
+    const ip = getTrustedClientIp(await headers())
+    const limits = await Promise.all([
+      consumeAuthRateLimit('password-reset:email', email, 3, 15 * 60),
+      consumeAuthRateLimit('password-reset:cooldown', email, 1, 60),
+      ...(ip ? [consumeAuthRateLimit('password-reset:ip', ip, 10, 60 * 60)] : []),
+    ])
+    const blockedLimits = limits.filter((limit) => !limit.allowed)
+    if (blockedLimits.length > 0) {
+      return { success: false as const, error: 'Too many requests. Please try again later.' }
+    }
+
     const account = await db.query.user.findFirst({
       where: eq(userTable.email, email),
       columns: { id: true },
@@ -63,12 +74,27 @@ export async function requestPasswordResetOtpAction(emailInput: string) {
 
 export async function verifyPasswordResetOtpAction(emailInput: string, otpInput: string) {
   const parsedEmail = emailSchema.safeParse(emailInput)
-  const otp = otpInput.trim()
-  if (!parsedEmail.success || !/^\d{6}$/.test(otp)) {
+  const parsedOtp = otpSchema.safeParse(otpInput)
+  if (!parsedEmail.success || !parsedOtp.success) {
     return { success: false as const, error: 'Enter the email address and six-digit code.' }
   }
 
   const email = parsedEmail.data.toLowerCase()
+  const otp = parsedOtp.data
+  try {
+    const ip = getTrustedClientIp(await headers())
+    const limits = await Promise.all([
+      consumeAuthRateLimit('password-reset-verify:email', email, 10, 15 * 60),
+      ...(ip ? [consumeAuthRateLimit('password-reset-verify:ip', ip, 20, 15 * 60)] : []),
+    ])
+    if (limits.some((limit) => !limit.allowed)) {
+      return { success: false as const, error: 'Too many attempts. Please request a new code later.' }
+    }
+  } catch (error) {
+    console.error('Password reset verification could not apply rate limits.', error)
+    return { success: false as const, error: 'Password recovery is temporarily unavailable. Please try again.' }
+  }
+
   const result = await verifyOtp(email, otp, 'PASSWORD_RESET')
   if (!result.ok) {
     return { success: false as const, error: 'That code is invalid or expired. Request a new code and try again.' }
@@ -92,13 +118,14 @@ export async function verifyPasswordResetOtpAction(emailInput: string, otpInput:
 
 export async function resetPasswordWithGrantAction(tokenInput: string, passwordInput: string) {
   const parsedPassword = passwordSchema.safeParse(passwordInput)
-  const token = tokenInput.trim()
+  const parsedToken = resetTokenSchema.safeParse(tokenInput)
   if (!parsedPassword.success) {
     return { success: false as const, error: parsedPassword.error.issues[0]?.message || 'Choose a valid password.' }
   }
-  if (!/^[A-Za-z0-9_-]{40,50}$/.test(token)) {
+  if (!parsedToken.success) {
     return { success: false as const, error: 'Password reset authorization is invalid or expired. Request a new code.' }
   }
+  const token = parsedToken.data
 
   const now = new Date()
   const [candidateGrant] = await db.select({ email: passwordResetGrants.email })

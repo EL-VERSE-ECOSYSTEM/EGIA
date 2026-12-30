@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { cn } from '@/lib/utils'
 
 type SplitFormProps = {
@@ -116,7 +117,7 @@ export const SplitForm: React.FC<SplitFormProps> = ({
   return (
     <div
       className={cn('w-full overflow-hidden rounded-3xl border border-slate-200 shadow-2xl shadow-slate-900/10 dark:border-slate-700 dark:shadow-black/30', className)}
-      style={{ maxWidth, backgroundColor }}
+      style={{ maxWidth, minHeight: height, backgroundColor }}
     >
       <div className="flex flex-col lg:min-h-[min(640px,calc(100svh-3rem))] lg:flex-row">
         {photoPanel}
@@ -162,7 +163,7 @@ export const SplitForm: React.FC<SplitFormProps> = ({
                 <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} className="size-4 rounded border-slate-300 accent-indigo-700 focus:ring-2 focus:ring-indigo-600" />
                 <span>{rememberText}</span>
               </label>}
-              {forgotText && <a href="/auth/forgot-password" className="inline-flex min-h-11 items-center font-semibold text-indigo-700 underline underline-offset-4 hover:text-indigo-900 dark:text-indigo-300">{forgotText}</a>}
+              {forgotText && <Link href="/auth/forgot-password" className="inline-flex min-h-11 items-center font-semibold text-indigo-700 underline underline-offset-4 hover:text-indigo-900 dark:text-indigo-300">{forgotText}</Link>}
             </div>
             <button type="submit" className="mt-1 min-h-12 w-full rounded-xl px-5 py-3 text-sm font-bold tracking-wide shadow-sm transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-60" style={{ backgroundColor: buttonBgColor, color: buttonTextColor }}>
               {buttonText || 'Sign In'}

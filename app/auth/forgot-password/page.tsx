@@ -53,7 +53,7 @@ export default function ForgotPasswordPage() {
       setNotice(result.message)
       setStep(2)
       setOtp('')
-      setResendSeconds(45)
+      setResendSeconds(60)
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not request a verification code.')
     } finally {
@@ -73,7 +73,7 @@ export default function ForgotPasswordPage() {
       }
       setNotice(result.message)
       setOtp('')
-      setResendSeconds(45)
+      setResendSeconds(60)
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not request another verification code.')
     } finally {

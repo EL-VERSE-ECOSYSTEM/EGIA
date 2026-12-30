@@ -54,8 +54,8 @@ export default async function ParentOverviewPage() {
 
   return (
     <DashboardLayout role="parent">
-    <div className="p-8 max-w-[1600px] mx-auto space-y-10">
-      <div className="relative overflow-hidden rounded-[2.5rem] bg-slate-900 p-12 text-white shadow-2xl">
+    <div className="mx-auto max-w-[1600px] space-y-8 p-4 sm:space-y-10 sm:p-6 lg:p-8">
+      <div className="relative overflow-hidden rounded-[2.5rem] bg-slate-900 p-6 text-white shadow-2xl sm:p-8 lg:p-12">
          <div className="absolute top-0 right-0 p-8 opacity-10">
             <Users size={300} strokeWidth={1} />
          </div>
@@ -94,7 +94,7 @@ export default async function ParentOverviewPage() {
                {children.length > 0 ? children.map((child) => (
                  <Card key={child.id} className="border-none shadow-xl shadow-slate-200/50 dark:shadow-none rounded-[2.5rem] bg-white dark:bg-slate-900 overflow-hidden group hover:shadow-2xl transition-all duration-300">
                     <CardContent className="p-0">
-                       <div className="p-10 space-y-6">
+                       <div className="space-y-6 p-5 sm:p-8">
                           <div className="flex items-center gap-6">
                              <div className="w-20 h-20 rounded-3xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center font-black text-2xl text-slate-400 dark:text-slate-300 shadow-inner">
                                 {child.firstName[0]}{child.lastName[0]}

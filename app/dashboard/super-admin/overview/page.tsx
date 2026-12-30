@@ -383,14 +383,20 @@ export default function SuperAdminOverviewPage() {
   const stats = data?.stats || {}
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white p-4 sm:p-8 font-sans">
+    <div className="dashboard-shell min-h-screen bg-slate-950 p-4 font-sans text-white sm:p-8" data-dashboard-role="super-admin">
+      <a
+        href="#dashboard-content"
+        className="sr-only z-[3000] rounded-lg bg-white px-4 py-3 font-semibold text-slate-950 shadow-xl focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
+      >
+        Skip to dashboard content
+      </a>
       {/* Header */}
-      <header className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-6 border-b border-slate-800">
+      <header className="dashboard-header mx-auto flex max-w-7xl flex-col items-start justify-between gap-4 border-b border-slate-800 pb-6 sm:flex-row sm:items-center">
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold mb-2">
             <Sparkles className="w-3.5 h-3.5" /> Multi-Tenant Platform Control
           </div>
-          <h1 className="text-3xl font-black tracking-tight text-white flex items-center gap-2">
+          <h1 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xl font-black tracking-tight text-white sm:text-3xl">
             Super Admin Dashboard <span className="text-emerald-400">EL LEARNERS APP</span>
           </h1>
           <p className="text-slate-400 text-sm">
@@ -414,7 +420,7 @@ export default function SuperAdminOverviewPage() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto space-y-8 my-8">
+      <main id="dashboard-content" className="mx-auto my-8 max-w-7xl space-y-8">
         {/* Quick Online Prep Upload Link */}
         <div className="p-6 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-600 text-white flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xl">
           <div className="space-y-1">

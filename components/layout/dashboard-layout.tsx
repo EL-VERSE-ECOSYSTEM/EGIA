@@ -269,7 +269,16 @@ export default function DashboardLayout({
   if (immersive) return <>{children}</>
 
   return (
-    <div className="relative flex min-h-dvh bg-transparent">
+    <div
+      className="dashboard-shell relative flex min-h-dvh bg-transparent"
+      data-dashboard-role={activeRole}
+    >
+      <a
+        href="#dashboard-content"
+        className="sr-only z-[3000] rounded-lg bg-white px-4 py-3 font-semibold text-slate-950 shadow-xl focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
+      >
+        Skip to dashboard content
+      </a>
       {mounted && <DashboardRealtimeSync role={role} />}
       {mounted && activeRole === 'admin' && (
         <SchoolRenewalReminderWidget schoolId={schoolId || null} />
@@ -458,6 +467,7 @@ export default function DashboardLayout({
         </header>
 
         <main
+          id="dashboard-content"
           aria-hidden={isSidebarOpen || undefined}
           className="dashboard-main relative flex-1 bg-transparent pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-0"
         >
