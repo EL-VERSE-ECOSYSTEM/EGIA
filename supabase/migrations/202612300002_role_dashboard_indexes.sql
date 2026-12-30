@@ -4,8 +4,11 @@
 CREATE INDEX IF NOT EXISTS user_role_role_user_idx
   ON public.user_role (role, userid);
 
-CREATE INDEX IF NOT EXISTS assessment_school_target_created_idx
-  ON public.assessment (schoolid, target_class_id, target_department, "createdAt" DESC)
+CREATE INDEX IF NOT EXISTS idx_student_school_class
+  ON public.student (schoolid, class);
+
+CREATE INDEX IF NOT EXISTS assessment_school_created_idx
+  ON public.assessment (schoolid, "createdAt" DESC)
   WHERE status IN ('published', 'approved');
 
 CREATE INDEX IF NOT EXISTS assessment_teacher_created_idx

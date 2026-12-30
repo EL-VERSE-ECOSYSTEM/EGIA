@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import DashboardLayout from '@/components/layout/dashboard-layout'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -8,28 +8,31 @@ import { Badge } from '@/components/ui/badge'
 import { Receipt, Printer } from 'lucide-react'
 import { getParentPaymentHistory } from '@/app/actions/payments'
 import { getPaymentMethodLabel } from '@/lib/payments/display'
-import { DashboardRealtimeSync } from '@/components/realtime/DashboardRealtimeSync'
+import { useRealtimeSubscription } from '@/hooks/useRealtimeSubscription'
+
+type ParentPayment = Awaited<ReturnType<typeof getParentPaymentHistory>>[number]
 
 export default function ReceiptsPage() {
-  const [payments, setPayments] = useState<any[]>([])
+  const [payments, setPayments] = useState<ParentPayment[]>([])
   const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const history = await getParentPaymentHistory()
-        setPayments(history || [])
-      } catch (err) {
-        console.warn('Failed to load receipts:', err)
-        setPayments([])
-      } finally {
-        setLoading(false)
-      }
+  const load = useCallback(async () => {
+    try {
+      const history = await getParentPaymentHistory()
+      setPayments(history || [])
+    } catch (err) {
+      console.warn('Failed to load receipts:', err)
+      setPayments([])
+    } finally {
+      setLoading(false)
     }
-    load()
   }, [])
 
-  const printReceipt = (p: any) => {
+  useEffect(() => { void load() }, [load])
+  useRealtimeSubscription('payment', () => { void load() })
+  useRealtimeSubscription('payment_installment', () => { void load() })
+
+  const printReceipt = (p: ParentPayment) => {
     if (!['success', 'approved', 'cleared'].includes(String(p.status || '').toLowerCase())) return
     const printWin = window.open('', '_blank')
     if (!printWin) return
@@ -72,7 +75,7 @@ export default function ReceiptsPage() {
             <div class="row"><span class="label">Fee Description:</span><span class="value">${description}</span></div>
             <div class="row"><span class="label">Payment Method:</span><span class="value">${paymentMethod}</span></div>
             <div class="row"><span class="label">Date:</span><span class="value">${paymentDate}</span></div>
-            <div class="row"><span class="label">Status:</span><span class="value" style="color: #166534;">${escapeHtml(p.status.toUpperCase())}</span></div>
+            <div class="row"><span class="label">Status:</span><span class="value" style="color: #166534;">${escapeHtml(String(p.status || '').toUpperCase())}</span></div>
             <div class="total-box">
               <div class="label">Amount Paid:</div>
               <div class="total-amount">NGN ${amount}</div>
@@ -90,7 +93,6 @@ export default function ReceiptsPage() {
 
   return (
     <DashboardLayout role="parent">
-      <DashboardRealtimeSync role="parent" />
       <div className="p-8 max-w-6xl mx-auto space-y-8 min-h-screen">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
