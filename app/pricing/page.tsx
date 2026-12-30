@@ -4,7 +4,7 @@ import type { Metadata } from 'next'
 
 export const metadata: Metadata = {
   title: 'School and Student Registration Pricing',
-  description: 'Review EL LEARNERS school and learner registration pricing in Nigerian naira, including what each registration covers.',
+  description: 'Review EL LEARNERS schools and learners registration pricing in Nigerian naira, including what each registration covers.',
   alternates: { canonical: '/pricing' },
 }
 

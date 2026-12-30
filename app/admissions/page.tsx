@@ -8,7 +8,7 @@ import type { Metadata } from 'next'
 
 export const metadata: Metadata = {
   title: 'School Admissions & Enrollment',
-  description: 'Explore EL LEARNERS Academy admissions, enrollment steps, and application information for the 2026/2027 academic session.',
+  description: 'Explore EL LEARNERS for Academy admissions, enrollment steps, and application information for the 2026/2027 academic session.',
   alternates: { canonical: '/admissions' },
 }
 
